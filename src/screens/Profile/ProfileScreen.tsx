@@ -71,24 +71,23 @@ export default function ProfileScreen() {
     <View style={styles.container}>
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Perfil</Text>
+        
+        {/* Avatar dentro do header */}
+        <View style={styles.avatarContainer}>
+          {profileData.avatar_url ? (
+            <Image source={{ uri: profileData.avatar_url }} style={styles.avatar} />
+          ) : (
+            <View style={styles.avatarPlaceholder}>
+              <Ionicons name="person" size={40} color={colors.gray500} />
+            </View>
+          )}
+        </View>
+        
+        <Text style={styles.userName}>{profileData.name}</Text>
+        <Text style={styles.userEmail}>{profileData.email}</Text>
       </View>
 
       <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
-        {/* Avatar Section */}
-        <View style={styles.avatarSection}>
-          <View style={styles.avatarContainer}>
-            {profileData.avatar_url ? (
-              <Image source={{ uri: profileData.avatar_url }} style={styles.avatar} />
-            ) : (
-              <View style={styles.avatarPlaceholder}>
-                <Ionicons name="person" size={48} color={colors.gray500} />
-              </View>
-            )}
-          </View>
-          <Text style={styles.userName}>{profileData.name}</Text>
-          <Text style={styles.userEmail}>{profileData.email}</Text>
-        </View>
-
         {/* Stats Card */}
         <View style={styles.statsCard}>
           <View style={styles.statItem}>
@@ -192,8 +191,8 @@ const styles = StyleSheet.create({
   },
   header: {
     paddingHorizontal: 24,
-    paddingTop: 60,
-    paddingBottom: 24,
+    paddingTop: 50,
+    paddingBottom: 20,
     backgroundColor: colors.primary,
     alignItems: 'center',
   },
@@ -201,49 +200,44 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: '600',
     color: '#fff',
+    marginBottom: 16,
   },
   content: {
     flex: 1,
   },
-  avatarSection: {
-    alignItems: 'center',
-    marginTop: -50,
-    marginBottom: 24,
-    paddingHorizontal: 24,
-  },
   avatarContainer: {
-    position: 'relative',
-    marginBottom: 16,
+    marginBottom: 12,
   },
   avatar: {
-    width: 100,
-    height: 100,
-    borderRadius: 50,
-    borderWidth: 4,
+    width: 80,
+    height: 80,
+    borderRadius: 40,
+    borderWidth: 3,
     borderColor: '#fff',
   },
   avatarPlaceholder: {
-    width: 100,
-    height: 100,
-    borderRadius: 50,
-    backgroundColor: colors.gray300,
+    width: 80,
+    height: 80,
+    borderRadius: 40,
+    backgroundColor: 'rgba(255, 255, 255, 0.2)',
     justifyContent: 'center',
     alignItems: 'center',
-    borderWidth: 4,
+    borderWidth: 3,
     borderColor: '#fff',
   },
   userName: {
-    fontSize: 22,
+    fontSize: 20,
     fontWeight: '700',
-    color: colors.textPrimary,
-    marginBottom: 4,
+    color: '#fff',
+    marginBottom: 2,
   },
   userEmail: {
-    fontSize: 14,
-    color: colors.gray600,
+    fontSize: 13,
+    color: 'rgba(255, 255, 255, 0.9)',
   },
   statsCard: {
     marginHorizontal: 24,
+    marginTop: 24,
     backgroundColor: '#fff',
     borderRadius: 16,
     padding: 20,

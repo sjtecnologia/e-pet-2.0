@@ -24,10 +24,11 @@ import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../contexts/AuthContext';
 import { Pet, Address } from '../../types/database.types';
 import { colors } from '../../constants/colors';
+import { DashboardStackParamList } from '../../types/navigation.types';
 
 type Props = {
-  navigation: NativeStackNavigationProp<any>;
-  route: RouteProp<{ params: { pet: Pet } }, 'params'>;
+  navigation: NativeStackNavigationProp<DashboardStackParamList, 'EditPet'>;
+  route: RouteProp<DashboardStackParamList, 'EditPet'>;
 };
 
 const speciesOptions = [
@@ -195,10 +196,17 @@ export default function EditPetScreen({ navigation, route }: Props) {
   });
 
   const onDateChange = (event: any, selectedDate?: Date) => {
-    if (selectedDate) {
-      setBirthDate(selectedDate);
+    if (Platform.OS === 'android') {
+      setShowDatePicker(false);
+      if (selectedDate && event.type !== 'dismissed') {
+        setBirthDate(selectedDate);
+      }
+    } else {
+      // iOS - apenas atualiza a data, não fecha o modal
+      if (selectedDate) {
+        setBirthDate(selectedDate);
+      }
     }
-    // Não fecha o picker automaticamente no iOS, deixa o usuário clicar OK/Cancelar
   };
 
   const validateCustomSpeciesDebounced = (species: string) => {
@@ -596,36 +604,27 @@ export default function EditPetScreen({ navigation, route }: Props) {
             animationType="slide"
             onRequestClose={() => setShowDatePicker(false)}
           >
-            <TouchableOpacity 
-              style={styles.modalOverlay}
-              activeOpacity={1}
-              onPress={() => setShowDatePicker(false)}
-            >
-              <TouchableOpacity 
-                activeOpacity={1} 
-                onPress={(e) => e.stopPropagation()}
-              >
-                <View style={styles.datePickerModal}>
-                  <View style={styles.datePickerHeader}>
-                    <TouchableOpacity onPress={() => setShowDatePicker(false)}>
-                      <Text style={styles.datePickerCancel}>Cancelar</Text>
-                    </TouchableOpacity>
-                    <Text style={styles.datePickerTitle}>Data de Nascimento</Text>
-                    <TouchableOpacity onPress={() => setShowDatePicker(false)}>
-                      <Text style={styles.datePickerDone}>OK</Text>
-                    </TouchableOpacity>
-                  </View>
-                  <DateTimePicker
-                    value={birthDate}
-                    mode="date"
-                    display="spinner"
-                    onChange={onDateChange}
-                    maximumDate={new Date()}
-                    locale="pt-BR"
-                  />
+            <View style={styles.modalOverlay}>
+              <View style={styles.datePickerModal}>
+                <View style={styles.datePickerHeader}>
+                  <TouchableOpacity onPress={() => setShowDatePicker(false)}>
+                    <Text style={styles.datePickerCancel}>Cancelar</Text>
+                  </TouchableOpacity>
+                  <Text style={styles.datePickerTitle}>Data de Nascimento</Text>
+                  <TouchableOpacity onPress={() => setShowDatePicker(false)}>
+                    <Text style={styles.datePickerDone}>OK</Text>
+                  </TouchableOpacity>
                 </View>
-              </TouchableOpacity>
-            </TouchableOpacity>
+                <DateTimePicker
+                  value={birthDate}
+                  mode="date"
+                  display="spinner"
+                  onChange={onDateChange}
+                  maximumDate={new Date()}
+                  locale="pt-BR"
+                />
+              </View>
+            </View>
           </Modal>
         )}
 

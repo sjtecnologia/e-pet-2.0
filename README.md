@@ -1,23 +1,33 @@
-# 🐾 PetID Mobile
+# 🐾 e-Pet Mobile
 
-Aplicativo móvel para gerenciamento de identidade digital de pets, desenvolvido com React Native e Expo.
+Aplicativo móvel de identificação digital para pets com QR Code, desenvolvido com React Native e Expo.
 
-## 📋 Funcionalidades
+## ✨ Sobre o Projeto
 
-- ✅ Cadastro e login de usuários
-- ✅ Cadastro de pets (cães, gatos, pássaros e outros)
-- ✅ Geração de QR Code único para cada pet
-- ✅ Carteirinha digital do pet
-- ✅ Compartilhamento de informações
-- ✅ Edição e exclusão de pets
+O **e-Pet** é uma solução completa para identificação digital de animais de estimação. Com ele, tutores podem criar carteiras digitais para seus pets contendo todas as informações importantes e um QR Code único, facilitando a localização em caso de perda.
+
+## 📱 Funcionalidades
+
+- ✅ **Autenticação completa** - Cadastro, login e recuperação de senha
+- ✅ **Gestão de pets** - Cadastro de múltiplos pets com fotos
+- ✅ **QR Code único** - Geração automática para cada pet
+- ✅ **Carteira digital** - Cartão visual com todas as informações
+- ✅ **Compartilhamento** - Compartilhe a carteira via redes sociais
+- ✅ **Busca por QR Code** - Scanner integrado para encontrar pets
+- ✅ **Gerenciamento de endereços** - Múltiplos endereços cadastrados
+- ✅ **Perfil personalizável** - Edite suas informações pessoais
+- ✅ **Interface moderna** - Design intuitivo e responsivo
 
 ## 🛠️ Tecnologias
 
-- **React Native** - Framework mobile
-- **Expo SDK 52** - Plataforma de desenvolvimento
-- **TypeScript** - Tipagem estática
-- **Supabase** - Backend (autenticação e banco de dados)
-- **React Navigation** - Navegação entre telas
+- **React Native 0.81.5** - Framework mobile multiplataforma
+- **Expo SDK 54** - Plataforma de desenvolvimento e build
+- **TypeScript 5.3** - Tipagem estática e segurança
+- **Supabase 2.39** - Backend as a Service (autenticação + banco de dados)
+- **React Navigation 6** - Navegação entre telas
+- **Expo Camera** - Scanner de QR Code
+- **Expo Image Picker** - Seleção de fotos
+- **React Native QRCode SVG** - Geração de QR Codes
 
 ## 📁 Estrutura do Projeto
 

@@ -2,7 +2,7 @@
 
 ## Cores Extraídas da Logo
 
-![Logo ePet](../logoepet/epetMARCA.png)
+![Logo ePet](../logoepet/logo.png)
 
 ### Cores Principais
 

@@ -72,7 +72,7 @@ export default function RegisterScreen({ navigation }: Props) {
         <View style={styles.header}>
           <View style={styles.logoContainer}>
             <Image 
-              source={require('../../../logoepet/epetMARCA.png')} 
+              source={require('../../../logoepet/logo.png')} 
               style={styles.logo}
               resizeMode="contain"
             />

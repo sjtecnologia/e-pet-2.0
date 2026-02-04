@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -6,25 +6,32 @@ import {
   ScrollView,
   TouchableOpacity,
   Image,
-  Share,
   Alert,
+  ActivityIndicator,
+  Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { RouteProp } from '@react-navigation/native';
 import QRCode from 'react-native-qrcode-svg';
 import * as Clipboard from 'expo-clipboard';
+import ViewShot from 'react-native-view-shot';
+import * as FileSystem from 'expo-file-system/legacy';
+import * as Sharing from 'expo-sharing';
 import { Pet } from '../../types/database.types';
 import { colors } from '../../constants/colors';
+import { DashboardStackParamList } from '../../types/navigation.types';
 
 type Props = {
-  navigation: NativeStackNavigationProp<any>;
-  route: RouteProp<{ params: { pet: Pet } }, 'params'>;
+  navigation: NativeStackNavigationProp<DashboardStackParamList, 'PetCard'>;
+  route: RouteProp<DashboardStackParamList, 'PetCard'>;
 };
 
 export default function PetCardScreen({ navigation, route }: Props) {
   const { pet } = route.params;
   const qrRef = useRef<any>(null);
+  const cardRef = useRef<ViewShot>(null);
+  const [sharing, setSharing] = useState(false);
 
   const formatDate = (dateString: string | null) => {
     if (!dateString) return 'Não informado';
@@ -82,28 +89,53 @@ export default function PetCardScreen({ navigation, route }: Props) {
 
   const handleShare = async () => {
     try {
-      const message = `
-🐾 Carteira do Pet - e-Pet
+      setSharing(true);
+      
+      if (!cardRef.current) {
+        Alert.alert('Erro', 'Não foi possível gerar o documento.');
+        setSharing(false);
+        return;
+      }
 
-📋 ID: ${pet.pet_id}
-🐕 Nome: ${pet.name}
-🏷 Espécie: ${getSpeciesLabel(pet.species)}
-🐾 Raça: ${pet.breed || 'Não informado'}
+      // Verifica se o dispositivo pode compartilhar
+      const isAvailable = await Sharing.isAvailableAsync();
+      if (!isAvailable) {
+        Alert.alert('Erro', 'Compartilhamento não disponível neste dispositivo.');
+        setSharing(false);
+        return;
+      }
 
-👤 Tutor: ${pet.owner_name}
-📞 Telefone: ${pet.owner_phone}
-${pet.owner_email ? `📧 E-mail: ${pet.owner_email}` : ''}
-${pet.address ? `📍 Endereço: ${pet.address}` : ''}
-
-Se encontrar este pet, entre em contato com o tutor!
-      `.trim();
-
-      await Share.share({
-        message,
-        title: `Carteira do Pet - ${pet.name}`,
+      // Captura a view como imagem
+      const uri = await cardRef.current?.capture?.();
+      
+      if (!uri) {
+        Alert.alert('Erro', 'Não foi possível capturar a imagem.');
+        setSharing(false);
+        return;
+      }
+      
+      // Cria um nome único para o arquivo
+      const fileName = `e-Pet_${pet.name.replace(/\s+/g, '_')}_${Date.now()}.png`;
+      const fileUri = `${FileSystem.cacheDirectory}${fileName}`;
+      
+      // Move a imagem para o diretório de cache
+      await FileSystem.moveAsync({
+        from: uri,
+        to: fileUri,
       });
+
+      // Compartilha a imagem usando expo-sharing
+      await Sharing.shareAsync(fileUri, {
+        mimeType: 'image/png',
+        dialogTitle: `Carteira do Pet - ${pet.name}`,
+        UTI: 'public.png',
+      });
+
+      setSharing(false);
     } catch (error) {
       console.error(error);
+      setSharing(false);
+      Alert.alert('Erro', 'Não foi possível compartilhar o documento.');
     }
   };
 
@@ -132,147 +164,187 @@ Se encontrar este pet, entre em contato com o tutor!
       </View>
 
       <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
-        {/* Card Principal */}
-        <View style={styles.card}>
-          {/* Foto e Info Principal */}
-          <View style={styles.mainInfo}>
-            {pet.photo_url ? (
-              <Image source={{ uri: pet.photo_url }} style={styles.petPhoto} />
-            ) : (
-              <View style={styles.petPhotoPlaceholder}>
-                <Ionicons name={getSpeciesIcon(pet.species)} size={48} color={colors.primary} />
-              </View>
-            )}
-            <Text style={styles.petName}>{pet.name}</Text>
-            
-            <TouchableOpacity style={styles.petIdBadge} onPress={copyPetId}>
-              <Ionicons name="id-card" size={16} color={colors.primary} />
-              <Text style={styles.petIdText}>{pet.pet_id}</Text>
-              <Ionicons name="copy-outline" size={14} color={colors.gray500} />
-            </TouchableOpacity>
-          </View>
-
-          {/* QR Code */}
-          <View style={styles.qrSection}>
-            <View style={styles.qrContainer}>
-              <QRCode
-                value={qrValue}
-                size={160}
-                color={colors.textPrimary}
-                backgroundColor="#fff"
-                getRef={(ref) => (qrRef.current = ref)}
-              />
-            </View>
-            <Text style={styles.qrHint}>Escaneie para ver as informações do pet</Text>
-          </View>
-
-          {/* Informações do Pet */}
-          <View style={styles.infoSection}>
-            <Text style={styles.sectionTitle}>Informações do Pet</Text>
-            
-            <View style={styles.infoRow}>
-              <View style={styles.infoItem}>
-                <View style={styles.infoIcon}>
-                  <Ionicons name={getSpeciesIcon(pet.species)} size={18} color={colors.primary} />
-                </View>
-                <View>
-                  <Text style={styles.infoLabel}>Espécie</Text>
-                  <Text style={styles.infoValue}>{getSpeciesLabel(pet.species)}</Text>
-                </View>
-              </View>
-              <View style={styles.infoItem}>
-                <View style={styles.infoIcon}>
-                  <Ionicons name="heart" size={18} color={colors.primary} />
-                </View>
-                <View>
-                  <Text style={styles.infoLabel}>Raça</Text>
-                  <Text style={styles.infoValue}>{pet.breed || 'Não informado'}</Text>
+        {/* Card Principal - Wrapped em ViewShot para captura */}
+        <ViewShot ref={cardRef} options={{ format: 'png', quality: 1.0 }}>
+          <View style={styles.shareableCard}>
+            {/* Header do Documento */}
+            <View style={styles.documentHeader}>
+              <View style={styles.documentHeaderContent}>
+                <Ionicons name="paw" size={32} color={colors.primary} />
+                <View style={styles.documentHeaderText}>
+                  <Text style={styles.documentTitle}>CARTEIRA DO PET</Text>
+                  <Text style={styles.documentSubtitle}>e-Pet • Identificação Animal</Text>
                 </View>
               </View>
             </View>
 
-            <View style={styles.infoRow}>
-              <View style={styles.infoItem}>
-                <View style={styles.infoIcon}>
-                  <Ionicons name="calendar" size={18} color={colors.primary} />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.infoLabel}>Nascimento</Text>
-                  <Text style={styles.infoValue}>{formatDate(pet.birth_date)}</Text>
-                  {pet.birth_date && (
-                    <Text style={styles.ageText}>{calculateAge(pet.birth_date)}</Text>
-                  )}
-                </View>
-              </View>
-            </View>
-          </View>
-
-          <View style={styles.divider} />
-
-          {/* Informações do Tutor */}
-          <View style={styles.infoSection}>
-            <Text style={styles.sectionTitle}>Dados do Tutor</Text>
-            
-            <View style={styles.contactItem}>
-              <View style={styles.contactIcon}>
-                <Ionicons name="person" size={18} color="#10B981" />
-              </View>
-              <View style={styles.contactInfo}>
-                <Text style={styles.contactLabel}>Nome</Text>
-                <Text style={styles.contactValue}>{pet.owner_name}</Text>
-              </View>
-            </View>
-
-            <View style={styles.contactItem}>
-              <View style={styles.contactIcon}>
-                <Ionicons name="call" size={18} color="#10B981" />
-              </View>
-              <View style={styles.contactInfo}>
-                <Text style={styles.contactLabel}>Telefone</Text>
-                <Text style={styles.contactValue}>{pet.owner_phone}</Text>
-              </View>
-            </View>
-
-            {pet.owner_email && (
-              <View style={styles.contactItem}>
-                <View style={styles.contactIcon}>
-                  <Ionicons name="mail" size={18} color="#10B981" />
-                </View>
-                <View style={styles.contactInfo}>
-                  <Text style={styles.contactLabel}>E-mail</Text>
-                  <Text style={styles.contactValue}>{pet.owner_email}</Text>
+            {/* Card Principal */}
+            <View style={styles.card}>
+              {/* Foto e Info Principal */}
+              <View style={styles.mainInfo}>
+                {pet.photo_url ? (
+                  <Image source={{ uri: pet.photo_url }} style={styles.petPhoto} />
+                ) : (
+                  <View style={styles.petPhotoPlaceholder}>
+                    <Ionicons name={getSpeciesIcon(pet.species)} size={48} color={colors.primary} />
+                  </View>
+                )}
+                <Text style={styles.petName}>{pet.name}</Text>
+                
+                <View style={styles.petIdBadge}>
+                  <Ionicons name="id-card" size={16} color={colors.primary} />
+                  <Text style={styles.petIdText}>{pet.pet_id}</Text>
                 </View>
               </View>
-            )}
 
-            {pet.address && (
-              <View style={styles.contactItem}>
-                <View style={styles.contactIcon}>
-                  <Ionicons name="location" size={18} color="#10B981" />
+              {/* QR Code */}
+              <View style={styles.qrSection}>
+                <View style={styles.qrContainer}>
+                  <QRCode
+                    value={qrValue}
+                    size={160}
+                    color={colors.textPrimary}
+                    backgroundColor="#fff"
+                    getRef={(ref) => (qrRef.current = ref)}
+                  />
                 </View>
-                <View style={styles.contactInfo}>
-                  <Text style={styles.contactLabel}>Endereço</Text>
-                  <Text style={styles.contactValue}>{pet.address}</Text>
-                </View>
+                <Text style={styles.qrHint}>Escaneie para ver as informações</Text>
               </View>
-            )}
-          </View>
 
-          {pet.notes && (
-            <>
-              <View style={styles.divider} />
+              {/* Informações do Pet */}
               <View style={styles.infoSection}>
-                <Text style={styles.sectionTitle}>Observações</Text>
-                <Text style={styles.notesText}>{pet.notes}</Text>
+                <Text style={styles.sectionTitle}>Informações do Pet</Text>
+                
+                <View style={styles.infoRow}>
+                  <View style={styles.infoItem}>
+                    <View style={styles.infoIcon}>
+                      <Ionicons name={getSpeciesIcon(pet.species)} size={18} color={colors.primary} />
+                    </View>
+                    <View>
+                      <Text style={styles.infoLabel}>Espécie</Text>
+                      <Text style={styles.infoValue}>{getSpeciesLabel(pet.species)}</Text>
+                    </View>
+                  </View>
+                  <View style={styles.infoItem}>
+                    <View style={styles.infoIcon}>
+                      <Ionicons name="heart" size={18} color={colors.primary} />
+                    </View>
+                    <View>
+                      <Text style={styles.infoLabel}>Raça</Text>
+                      <Text style={styles.infoValue}>{pet.breed || 'Não informado'}</Text>
+                    </View>
+                  </View>
+                </View>
+
+                <View style={styles.infoRow}>
+                  <View style={styles.infoItem}>
+                    <View style={styles.infoIcon}>
+                      <Ionicons name="calendar" size={18} color={colors.primary} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.infoLabel}>Nascimento</Text>
+                      <Text style={styles.infoValue}>{formatDate(pet.birth_date)}</Text>
+                      {pet.birth_date && (
+                        <Text style={styles.ageText}>{calculateAge(pet.birth_date)}</Text>
+                      )}
+                    </View>
+                  </View>
+                </View>
               </View>
-            </>
-          )}
-        </View>
+
+              <View style={styles.divider} />
+
+              {/* Informações do Tutor */}
+              <View style={styles.infoSection}>
+                <Text style={styles.sectionTitle}>Dados do Tutor</Text>
+                
+                <View style={styles.contactItem}>
+                  <View style={styles.contactIcon}>
+                    <Ionicons name="person" size={18} color="#10B981" />
+                  </View>
+                  <View style={styles.contactInfo}>
+                    <Text style={styles.contactLabel}>Nome</Text>
+                    <Text style={styles.contactValue}>{pet.owner_name}</Text>
+                  </View>
+                </View>
+
+                <View style={styles.contactItem}>
+                  <View style={styles.contactIcon}>
+                    <Ionicons name="call" size={18} color="#10B981" />
+                  </View>
+                  <View style={styles.contactInfo}>
+                    <Text style={styles.contactLabel}>Telefone</Text>
+                    <Text style={styles.contactValue}>{pet.owner_phone}</Text>
+                  </View>
+                </View>
+
+                {pet.owner_email && (
+                  <View style={styles.contactItem}>
+                    <View style={styles.contactIcon}>
+                      <Ionicons name="mail" size={18} color="#10B981" />
+                    </View>
+                    <View style={styles.contactInfo}>
+                      <Text style={styles.contactLabel}>E-mail</Text>
+                      <Text style={styles.contactValue}>{pet.owner_email}</Text>
+                    </View>
+                  </View>
+                )}
+
+                {pet.address && (
+                  <View style={styles.contactItem}>
+                    <View style={styles.contactIcon}>
+                      <Ionicons name="location" size={18} color="#10B981" />
+                    </View>
+                    <View style={styles.contactInfo}>
+                      <Text style={styles.contactLabel}>Endereço</Text>
+                      <Text style={styles.contactValue}>{pet.address}</Text>
+                    </View>
+                  </View>
+                )}
+              </View>
+
+              {pet.notes && (
+                <>
+                  <View style={styles.divider} />
+                  <View style={styles.infoSection}>
+                    <Text style={styles.sectionTitle}>Observações</Text>
+                    <Text style={styles.notesText}>{pet.notes}</Text>
+                  </View>
+                </>
+              )}
+            </View>
+
+            {/* Footer do Documento */}
+            <View style={styles.documentFooter}>
+              <Text style={styles.documentFooterText}>
+                Documento gerado pelo e-Pet
+              </Text>
+            </View>
+          </View>
+        </ViewShot>
 
         {/* Botão de Compartilhar */}
-        <TouchableOpacity style={styles.shareButton} onPress={handleShare}>
-          <Ionicons name="share-social" size={22} color="#fff" />
-          <Text style={styles.shareButtonText}>Compartilhar Carteira</Text>
+        <TouchableOpacity 
+          style={[styles.shareButton, sharing && styles.shareButtonDisabled]} 
+          onPress={handleShare}
+          disabled={sharing}
+        >
+          {sharing ? (
+            <>
+              <ActivityIndicator color="#fff" size="small" />
+              <Text style={styles.shareButtonText}>Gerando documento...</Text>
+            </>
+          ) : (
+            <>
+              <Ionicons name="share-social" size={22} color="#fff" />
+              <Text style={styles.shareButtonText}>Compartilhar Carteira</Text>
+            </>
+          )}
+        </TouchableOpacity>
+
+        <TouchableOpacity style={styles.copyIdButton} onPress={copyPetId}>
+          <Ionicons name="copy-outline" size={20} color={colors.primary} />
+          <Text style={styles.copyIdButtonText}>Copiar ID do Pet</Text>
         </TouchableOpacity>
 
         <View style={styles.bottomPadding} />
@@ -310,15 +382,52 @@ const styles = StyleSheet.create({
     flex: 1,
     padding: 20,
   },
+  shareableCard: {
+    backgroundColor: '#fff',
+  },
+  documentHeader: {
+    backgroundColor: colors.primary,
+    paddingVertical: 20,
+    paddingHorizontal: 24,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+  },
+  documentHeaderContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  documentHeaderText: {
+    flex: 1,
+  },
+  documentTitle: {
+    fontSize: 20,
+    fontWeight: '700',
+    color: '#fff',
+    letterSpacing: 1,
+  },
+  documentSubtitle: {
+    fontSize: 12,
+    color: '#fff',
+    opacity: 0.9,
+    marginTop: 2,
+  },
+  documentFooter: {
+    backgroundColor: colors.gray200,
+    paddingVertical: 12,
+    paddingHorizontal: 24,
+    borderBottomLeftRadius: 24,
+    borderBottomRightRadius: 24,
+    alignItems: 'center',
+  },
+  documentFooterText: {
+    fontSize: 11,
+    color: colors.gray600,
+    fontWeight: '500',
+  },
   card: {
     backgroundColor: '#fff',
-    borderRadius: 24,
     padding: 24,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.08,
-    shadowRadius: 16,
-    elevation: 4,
   },
   mainInfo: {
     alignItems: 'center',
@@ -473,9 +582,27 @@ const styles = StyleSheet.create({
     shadowRadius: 8,
     elevation: 4,
   },
+  shareButtonDisabled: {
+    opacity: 0.7,
+  },
   shareButtonText: {
     color: '#fff',
     fontSize: 16,
+    fontWeight: '600',
+  },
+  copyIdButton: {
+    backgroundColor: colors.tertiary,
+    borderRadius: 14,
+    paddingVertical: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 12,
+  },
+  copyIdButtonText: {
+    color: colors.primary,
+    fontSize: 15,
     fontWeight: '600',
   },
   bottomPadding: {

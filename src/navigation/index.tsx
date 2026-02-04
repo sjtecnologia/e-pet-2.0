@@ -3,8 +3,10 @@ import { NavigationContainer } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { Ionicons } from '@expo/vector-icons';
+import { Platform } from 'react-native';
 import { supabase } from '../lib/supabase';
 import { colors } from '../constants/colors';
+import { DashboardStackParamList, RootStackParamList, ProfileStackParamList, MainTabsParamList } from '../types/navigation.types';
 
 import { useAuth } from '../contexts/AuthContext';
 
@@ -24,13 +26,22 @@ import NotificationsScreen from '../screens/Profile/NotificationsScreen';
 import PrivacyScreen from '../screens/Profile/PrivacyScreen';
 import HelpScreen from '../screens/Profile/HelpScreen';
 import ManageAddressesScreen from '../screens/Profile/ManageAddressesScreen';
+import SearchScreen from '../screens/Search/SearchScreen';
 
-const Stack = createNativeStackNavigator();
-const Tab = createBottomTabNavigator();
+const Stack = createNativeStackNavigator<RootStackParamList>();
+const DashboardStack_Navigator = createNativeStackNavigator<DashboardStackParamList>();
+const ProfileStack_Navigator = createNativeStackNavigator<ProfileStackParamList>();
+const Tab = createBottomTabNavigator<MainTabsParamList>();
 
 function AuthStack() {
   return (
-    <Stack.Navigator screenOptions={{ headerShown: false }}>
+    <Stack.Navigator 
+      screenOptions={{ 
+        headerShown: false,
+        animation: 'slide_from_right',
+        animationDuration: 300,
+      }}
+    >
       <Stack.Screen name="Login" component={LoginScreen} />
       <Stack.Screen name="Register" component={RegisterScreen} />
       <Stack.Screen name="AddAddress" component={AddAddressScreen} />
@@ -40,26 +51,37 @@ function AuthStack() {
 
 function DashboardStack() {
   return (
-    <Stack.Navigator screenOptions={{ headerShown: false }}>
-      <Stack.Screen name="Dashboard" component={DashboardScreen} />
-      <Stack.Screen name="NewPet" component={NewPetScreen} />
-      {/* @ts-ignore */}
-      <Stack.Screen name="PetCard" component={PetCardScreen} />
-      <Stack.Screen name="EditPet" component={EditPetScreen} />
-    </Stack.Navigator>
+    <DashboardStack_Navigator.Navigator 
+      screenOptions={{ 
+        headerShown: false,
+        animation: 'slide_from_right',
+        animationDuration: 300,
+      }}
+    >
+      <DashboardStack_Navigator.Screen name="Dashboard" component={DashboardScreen} />
+      <DashboardStack_Navigator.Screen name="NewPet" component={NewPetScreen} />
+      <DashboardStack_Navigator.Screen name="PetCard" component={PetCardScreen} options={{ animation: 'fade_from_bottom' }} />
+      <DashboardStack_Navigator.Screen name="EditPet" component={EditPetScreen} />
+    </DashboardStack_Navigator.Navigator>
   );
 }
 
 function ProfileStack() {
   return (
-    <Stack.Navigator screenOptions={{ headerShown: false }}>
-      <Stack.Screen name="ProfileMain" component={ProfileScreen} />
-      <Stack.Screen name="EditProfile" component={EditProfileScreen} />
-      <Stack.Screen name="ManageAddresses" component={ManageAddressesScreen} />
-      <Stack.Screen name="Notifications" component={NotificationsScreen} />
-      <Stack.Screen name="Privacy" component={PrivacyScreen} />
-      <Stack.Screen name="Help" component={HelpScreen} />
-    </Stack.Navigator>
+    <ProfileStack_Navigator.Navigator 
+      screenOptions={{ 
+        headerShown: false,
+        animation: 'slide_from_right',
+        animationDuration: 300,
+      }}
+    >
+      <ProfileStack_Navigator.Screen name="ProfileMain" component={ProfileScreen} />
+      <ProfileStack_Navigator.Screen name="EditProfile" component={EditProfileScreen} />
+      <ProfileStack_Navigator.Screen name="ManageAddresses" component={ManageAddressesScreen} />
+      <ProfileStack_Navigator.Screen name="Notifications" component={NotificationsScreen} />
+      <ProfileStack_Navigator.Screen name="Privacy" component={PrivacyScreen} />
+      <ProfileStack_Navigator.Screen name="Help" component={HelpScreen} />
+    </ProfileStack_Navigator.Navigator>
   );
 }
 
@@ -73,15 +95,31 @@ function MainTabs() {
 
           if (route.name === 'HomeTab') {
             iconName = focused ? 'home' : 'home-outline';
+          } else if (route.name === 'SearchTab') {
+            iconName = focused ? 'search' : 'search-outline';
           } else if (route.name === 'ProfileTab') {
             iconName = focused ? 'person' : 'person-outline';
           }
 
-          return <Ionicons name={iconName} size={size} color={color} />;
+          return <Ionicons name={iconName} size={Platform.OS === 'ios' ? 28 : size} color={color} />;
         },
         tabBarActiveTintColor: colors.primary,
         tabBarInactiveTintColor: colors.gray500,
-        tabBarStyle: {
+        tabBarStyle: Platform.OS === 'ios' ? {
+          backgroundColor: 'rgba(255,255,255,0.95)',
+          borderTopWidth: 0,
+          position: 'absolute',
+          bottom: 0,
+          left: 0,
+          right: 0,
+          height: 90,
+          paddingTop: 12,
+          paddingBottom: 28,
+          shadowColor: '#000',
+          shadowOffset: { width: 0, height: -2 },
+          shadowOpacity: 0.08,
+          shadowRadius: 20,
+        } : {
           backgroundColor: '#fff',
           borderTopWidth: 0,
           elevation: 10,
@@ -93,7 +131,11 @@ function MainTabs() {
           paddingTop: 10,
           paddingBottom: 20,
         },
-        tabBarLabelStyle: {
+        tabBarLabelStyle: Platform.OS === 'ios' ? {
+          fontSize: 11,
+          fontWeight: '600',
+          letterSpacing: 0.2,
+        } : {
           fontSize: 12,
           fontWeight: '500',
         },
@@ -103,6 +145,11 @@ function MainTabs() {
         name="HomeTab"
         component={DashboardStack}
         options={{ tabBarLabel: 'Início' }}
+      />
+      <Tab.Screen
+        name="SearchTab"
+        component={SearchScreen}
+        options={{ tabBarLabel: 'Buscar' }}
       />
       <Tab.Screen
         name="ProfileTab"
@@ -129,6 +176,7 @@ export default function Navigation() {
   const checkUserAddress = async () => {
     if (!user) return;
 
+    setCheckingAddress(true);
     try {
       // Verifica se o usuário tem algum endereço cadastrado na tabela addresses
       const { data, error } = await supabase
@@ -152,7 +200,8 @@ export default function Navigation() {
     setHasAddress(true);
   };
 
-  if (loading || checkingAddress) {
+  // Não renderiza nada até carregar completamente
+  if (loading || checkingAddress || (user && hasAddress === null)) {
     return null;
   }
 

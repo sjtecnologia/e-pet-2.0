@@ -100,6 +100,28 @@ export default function NewPetScreen({ navigation }: Props) {
     setShowAddressModal(false);
   };
 
+  const onDateChange = (event: any, selectedDate?: Date) => {
+    if (Platform.OS === 'android') {
+      setShowDatePicker(false);
+      if (selectedDate && event.type !== 'dismissed') {
+        setBirthDate(selectedDate);
+      }
+    } else {
+      // iOS - apenas atualiza a data, não fecha o modal
+      if (selectedDate) {
+        setBirthDate(selectedDate);
+      }
+    }
+  };
+
+  const formatDateDisplay = (date: Date) => {
+    return date.toLocaleDateString('pt-BR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric'
+    });
+  };
+
   const handleClearAddress = () => {
     setSelectedAddressId(null);
     setStreet('');
@@ -227,27 +249,12 @@ export default function NewPetScreen({ navigation }: Props) {
     return `${year}-${month}-${day}`;
   };
 
-  const formatDateDisplay = (date: Date | null): string => {
-    if (!date) return '';
-    const day = date.getDate().toString().padStart(2, '0');
-    const month = (date.getMonth() + 1).toString().padStart(2, '0');
-    const year = date.getFullYear();
-    return `${day}/${month}/${year}`;
-  };
-
   const buildFullAddress = (street: string, number: string, complement: string): string => {
     if (!street) return '';
     let address = street;
     if (number) address += `, ${number}`;
     if (complement) address += ` - ${complement}`;
     return address;
-  };
-
-  const onDateChange = (event: any, selectedDate?: Date) => {
-    if (selectedDate) {
-      setBirthDate(selectedDate);
-    }
-    // Não fecha o picker automaticamente no iOS, deixa o usuário clicar OK/Cancelar
   };
 
   const pickImage = async () => {
@@ -541,36 +548,27 @@ export default function NewPetScreen({ navigation }: Props) {
             animationType="slide"
             onRequestClose={() => setShowDatePicker(false)}
           >
-            <TouchableOpacity 
-              style={styles.modalOverlay}
-              activeOpacity={1}
-              onPress={() => setShowDatePicker(false)}
-            >
-              <TouchableOpacity 
-                activeOpacity={1} 
-                onPress={(e) => e.stopPropagation()}
-              >
-                <View style={styles.datePickerModal}>
-                  <View style={styles.datePickerHeader}>
-                    <TouchableOpacity onPress={() => setShowDatePicker(false)}>
-                      <Text style={styles.datePickerCancel}>Cancelar</Text>
-                    </TouchableOpacity>
-                    <Text style={styles.datePickerTitle}>Data de Nascimento</Text>
-                    <TouchableOpacity onPress={() => setShowDatePicker(false)}>
-                      <Text style={styles.datePickerDone}>OK</Text>
-                    </TouchableOpacity>
-                  </View>
-                  <DateTimePicker
-                    value={birthDate || new Date()}
-                    mode="date"
-                    display="spinner"
-                    onChange={onDateChange}
-                    maximumDate={new Date()}
-                    locale="pt-BR"
-                  />
+            <View style={styles.modalOverlay}>
+              <View style={styles.datePickerModal}>
+                <View style={styles.datePickerHeader}>
+                  <TouchableOpacity onPress={() => setShowDatePicker(false)}>
+                    <Text style={styles.datePickerCancel}>Cancelar</Text>
+                  </TouchableOpacity>
+                  <Text style={styles.datePickerTitle}>Data de Nascimento</Text>
+                  <TouchableOpacity onPress={() => setShowDatePicker(false)}>
+                    <Text style={styles.datePickerDone}>OK</Text>
+                  </TouchableOpacity>
                 </View>
-              </TouchableOpacity>
-            </TouchableOpacity>
+                <DateTimePicker
+                  value={birthDate || new Date()}
+                  mode="date"
+                  display="spinner"
+                  onChange={onDateChange}
+                  maximumDate={new Date()}
+                  locale="pt-BR"
+                />
+              </View>
+            </View>
           </Modal>
         )}
 
