@@ -1,3 +1,10 @@
+/**
+ * NotificationsScreen — configurações de notificações do usuário.
+ *
+ * As preferências são salvas localmente no AsyncStorage com a chave
+ * '@e_pet_notifications'. Quando notificações globais são desabilitadas,
+ * todas as sub-configurações também são desativadas automaticamente.
+ */
 import React, { useState, useEffect } from 'react';
 import {
   View,
@@ -17,22 +24,24 @@ type Props = {
   navigation: NativeStackNavigationProp<any>;
 };
 
+/** Chave no AsyncStorage onde as configurações de notificação são persistidas */
 const NOTIFICATIONS_KEY = '@e_pet_notifications';
 
 export default function NotificationsScreen({ navigation }: Props) {
   const [settings, setSettings] = useState({
-    pushEnabled: true,
-    petUpdates: true,
-    reminders: true,
-    marketing: false,
-    sound: true,
-    vibration: true,
+    pushEnabled: true,      // habilita/desabilita todas as notificações
+    petUpdates: true,       // atualizações sobre os pets
+    reminders: true,        // lembretes de vacinas e consultas
+    marketing: false,       // novidades e promoções
+    sound: true,            // som nas notificações
+    vibration: true,        // vibração nas notificações
   });
 
   useEffect(() => {
     loadSettings();
   }, []);
 
+  /** Carrega as configurações salvas no AsyncStorage */
   const loadSettings = async () => {
     try {
       const saved = await AsyncStorage.getItem(NOTIFICATIONS_KEY);
@@ -44,6 +53,7 @@ export default function NotificationsScreen({ navigation }: Props) {
     }
   };
 
+  /** Persiste as novas configurações no AsyncStorage e atualiza o estado */
   const saveSettings = async (newSettings: typeof settings) => {
     try {
       await AsyncStorage.setItem(NOTIFICATIONS_KEY, JSON.stringify(newSettings));
@@ -53,6 +63,7 @@ export default function NotificationsScreen({ navigation }: Props) {
     }
   };
 
+  /** Alterna uma configuração específica; desabilitar 'pushEnabled' desativa todas as outras */
   const toggleSetting = (key: keyof typeof settings) => {
     const newSettings = { ...settings, [key]: !settings[key] };
     

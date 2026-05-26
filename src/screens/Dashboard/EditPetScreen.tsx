@@ -1,3 +1,11 @@
+﻿/**
+ * EditPetScreen — tela de edição dos dados de um pet e-Pet.
+ *
+ * Pré-popula o formulário com os dados existentes (recebidos via navegação),
+ * permite alterar foto, espécie, raça, data de nascimento, endereço e dados
+ * do tutor. Ao salvar, atualiza o documento na coleção 'pets' do Firestore
+ * e faz novo upload de foto no Firebase Storage se ela foi alterada.
+ */
 import React, { useState, useEffect } from 'react';
 import {
   View,
@@ -6,31 +14,34 @@ import {
   TouchableOpacity,
   StyleSheet,
   ScrollView,
-  Alert,
   Image,
   KeyboardAvoidingView,
   Platform,
   Modal,
   ActivityIndicator,
 } from 'react-native';
+import { Alert } from '../../lib/alert';
 import { Ionicons } from '@expo/vector-icons';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { RouteProp } from '@react-navigation/native';
 import * as ImagePicker from 'expo-image-picker';
-import * as FileSystem from 'expo-file-system/legacy';
-import { decode } from 'base64-arraybuffer';
 import DateTimePicker from '@react-native-community/datetimepicker';
-import { supabase } from '../../lib/supabase';
+import { doc, updateDoc, deleteDoc, collection, query, where, getDocs } from 'firebase/firestore';
+import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
+import { firestore, storage } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { Pet, Address } from '../../types/database.types';
 import { colors } from '../../constants/colors';
 import { DashboardStackParamList } from '../../types/navigation.types';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { lastPetKey } from './DashboardScreen';
 
 type Props = {
   navigation: NativeStackNavigationProp<DashboardStackParamList, 'EditPet'>;
   route: RouteProp<DashboardStackParamList, 'EditPet'>;
 };
 
+/** Opções de espécie (replicadas do NewPetScreen) */
 const speciesOptions = [
   { id: 'dog', label: 'Cachorro', icon: 'paw' as const },
   { id: 'cat', label: 'Gato', icon: 'paw' as const },
@@ -38,6 +49,7 @@ const speciesOptions = [
   { id: 'other', label: 'Outro', icon: 'ellipse' as const },
 ];
 
+/** Converte uma data no formato AAAA-MM-DD ou DD/MM/AAAA em um objeto Date */
 // Parse date from various formats
 const parseDate = (dateString: string | null): Date => {
   if (!dateString) return new Date();
@@ -60,6 +72,7 @@ const parseDate = (dateString: string | null): Date => {
   return new Date();
 };
 
+/** Desmonta a string de endereço completo em campos separados (rua, número, complemento) */
 // Parse address into separate fields
 const parseAddress = (address: string | null): { street: string; number: string; complement: string } => {
   if (!address) return { street: '', number: '', complement: '' };
@@ -76,6 +89,7 @@ const parseAddress = (address: string | null): { street: string; number: string;
   return { street: address, number: '', complement: '' };
 };
 
+/** Formata um objeto Date para exibição no padrão DD/MM/AAAA */
 // Format date for display (DD/MM/YYYY)
 const formatDateForDisplay = (date: Date): string => {
   const day = date.getDate().toString().padStart(2, '0');
@@ -84,6 +98,7 @@ const formatDateForDisplay = (date: Date): string => {
   return `${day}/${month}/${year}`;
 };
 
+/** Calcula a idade do pet para exibição no formulário */
 // Calculate age from birth date
 const calculateAge = (birthDate: Date): string => {
   const today = new Date();
@@ -113,6 +128,7 @@ const calculateAge = (birthDate: Date): string => {
   }
 };
 
+/** Formata um objeto Date para o padrão AAAA-MM-DD usado no banco de dados */
 // Format date for database (YYYY-MM-DD)
 const formatDateForDB = (date: Date): string => {
   const year = date.getFullYear();
@@ -121,6 +137,7 @@ const formatDateForDB = (date: Date): string => {
   return `${year}-${month}-${day}`;
 };
 
+/** Concatena rua, número e complemento em uma string de endereço única */
 // Build full address from fields
 const buildFullAddress = (street: string, number: string, complement: string): string => {
   if (!street) return '';
@@ -131,24 +148,27 @@ const buildFullAddress = (street: string, number: string, complement: string): s
 };
 
 export default function EditPetScreen({ navigation, route }: Props) {
-  const { pet } = route.params;
-  const { user } = useAuth();
-  const [loading, setLoading] = useState(false);
-  const [photoUri, setPhotoUri] = useState<string | null>(pet.photo_url);
-  const [photoChanged, setPhotoChanged] = useState(false);
+  const { pet } = route.params;              // dados atuais do pet a editar
+  const { user } = useAuth();               // usuário autenticado
+  const [loading, setLoading] = useState(false);                     // envio em andamento
+  const [photoUri, setPhotoUri] = useState<string | null>(pet.photo_url); // URL/URI da foto atual
+  const [photoChanged, setPhotoChanged] = useState(false);           // indica se a foto foi trocada
   
-  // DatePicker states
+  // --- Data de nascimento -------------------------------------------------------
   const [birthDate, setBirthDate] = useState<Date>(parseDate(pet.birth_date));
   const [showDatePicker, setShowDatePicker] = useState(false);
   
-  // Address fields
-  const parsedAddress = parseAddress(pet.address);
+  // --- Endereço ------------------------------------------------------------------
+  const parsedAddress = parseAddress(pet.address);                   // desmonta o endereço salvo
   const [street, setStreet] = useState(parsedAddress.street);
   const [number, setNumber] = useState(parsedAddress.number);
   const [complement, setComplement] = useState(parsedAddress.complement);
   const [savedAddresses, setSavedAddresses] = useState<Address[]>([]);
   const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null);
   const [showAddressModal, setShowAddressModal] = useState(false);
+  const [showSuccessModal, setShowSuccessModal] = useState(false);
+
+  // --- Espécie personalizada ---------------------------------------------------
   const [customSpecies, setCustomSpecies] = useState(pet.custom_species || '');
   const [validatingSpecies, setValidatingSpecies] = useState(false);
   const [speciesValidationResult, setSpeciesValidationResult] = useState<'valid' | 'invalid' | null>(null);
@@ -158,21 +178,27 @@ export default function EditPetScreen({ navigation, route }: Props) {
     fetchSavedAddresses();
   }, []);
 
+  /** Busca os endereços salvos do usuário para o seletor de endereço */
   const fetchSavedAddresses = async () => {
     if (!user) return;
 
-    const { data, error } = await supabase
-      .from('addresses')
-      .select('*')
-      .eq('user_id', user.id)
-      .order('is_default', { ascending: false })
-      .order('created_at', { ascending: false });
-
-    if (data) {
-      setSavedAddresses(data as any);
+    try {
+      const snapshot = await getDocs(
+        query(
+          collection(firestore, 'users', user.uid, 'addresses'),
+          where('user_id', '==', user.uid)
+        )
+      );
+      const addrs = snapshot.docs
+        .map(d => ({ id: d.id, ...d.data() } as Address))
+        .sort((a, b) => (b.is_default ? 1 : 0) - (a.is_default ? 1 : 0));
+      setSavedAddresses(addrs);
+    } catch (err) {
+      console.error('Erro ao buscar endereços:', err);
     }
   };
 
+  /** Preenche os campos de endereço com o endereço selecionado no modal */
   const handleSelectAddress = (address: Address) => {
     setSelectedAddressId(address.id);
     setStreet(address.street);
@@ -209,6 +235,7 @@ export default function EditPetScreen({ navigation, route }: Props) {
     }
   };
 
+  /** Valida a espécie customizada com debounce de 800ms */
   const validateCustomSpeciesDebounced = (species: string) => {
     if (validationTimeout) {
       clearTimeout(validationTimeout);
@@ -229,6 +256,7 @@ export default function EditPetScreen({ navigation, route }: Props) {
     setValidationTimeout(timeout);
   };
 
+  /** Verifica se a espécie está na lista de animais permitidos */
   const validateCustomSpecies = async (species: string): Promise<boolean> => {
     if (!species || species.trim().length < 2) return false;
     
@@ -278,6 +306,7 @@ export default function EditPetScreen({ navigation, route }: Props) {
     }
   };
 
+  /** Abre a galeria para trocar a foto do pet */
   const pickImage = async () => {
     const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (status !== 'granted') {
@@ -298,6 +327,7 @@ export default function EditPetScreen({ navigation, route }: Props) {
     }
   };
 
+  /** Abre a câmera para tirar uma nova foto do pet */
   const takePhoto = async () => {
     const { status } = await ImagePicker.requestCameraPermissionsAsync();
     if (status !== 'granted') {
@@ -317,6 +347,7 @@ export default function EditPetScreen({ navigation, route }: Props) {
     }
   };
 
+  /** Exibe as opções para alterar a foto (câmera ou galeria) */
   const showPhotoOptions = () => {
     Alert.alert('Alterar Foto', 'Como você deseja alterar a foto?', [
       { text: 'Câmera', onPress: takePhoto },
@@ -325,36 +356,28 @@ export default function EditPetScreen({ navigation, route }: Props) {
     ]);
   };
 
+  /** Faz upload da nova foto para o Firebase Storage e retorna a URL pública */
   const uploadPhoto = async (uri: string): Promise<string | null> => {
     try {
-      const base64 = await FileSystem.readAsStringAsync(uri, {
-        encoding: 'base64',
-      });
-      
       const fileExt = uri.split('.').pop()?.toLowerCase() || 'jpg';
-      const fileName = `${user?.id}/${Date.now()}.${fileExt}`;
       const contentType = fileExt === 'png' ? 'image/png' : 'image/jpeg';
+      const fileName = `pet-photos/${user?.uid}/${Date.now()}.${fileExt}`;
 
-      const { error: uploadError } = await supabase.storage
-        .from('pet-photos')
-        .upload(fileName, decode(base64), {
-          contentType,
-          upsert: true,
-        });
-
-      if (uploadError) {
-        console.error('Upload error:', uploadError);
-        return null;
-      }
-
-      const { data } = supabase.storage.from('pet-photos').getPublicUrl(fileName);
-      return data.publicUrl;
+      const response = await fetch(uri);
+      const blob = await response.blob();
+      const storageRef = ref(storage, fileName);
+      await uploadBytes(storageRef, blob, { contentType });
+      return await getDownloadURL(storageRef);
     } catch (error) {
       console.error('Photo upload failed:', error);
       return null;
     }
   };
 
+  /**
+   * handleUpdate — valida e persiste as alterações do pet no Firestore.
+   * Faz upload da foto apenas se ela foi alterada (photoChanged === true).
+   */
   const handleUpdate = async () => {
     if (!formData.name || !formData.ownerName || !formData.ownerPhone) {
       Alert.alert('Campos obrigatórios', 'Preencha nome do pet, nome do tutor e telefone.');
@@ -390,33 +413,22 @@ export default function EditPetScreen({ navigation, route }: Props) {
 
       const fullAddress = buildFullAddress(street, number, complement);
 
-      const { error } = await supabase
-        .from('pets')
-        // @ts-ignore
-        .update({
-          name: formData.name,
-          species: formData.species,
-          custom_species: formData.species === 'other' ? customSpecies.trim() : null,
-          breed: formData.breed || null,
-          birth_date: formatDateForDB(birthDate),
-          photo_url: photoUrl,
-          owner_name: formData.ownerName,
-          owner_phone: formData.ownerPhone,
-          owner_email: formData.ownerEmail || null,
-          address: fullAddress || null,
-          notes: formData.notes || null,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', pet.id);
+      await updateDoc(doc(firestore, 'pets', pet.id), {
+        name: formData.name,
+        species: formData.species,
+        custom_species: formData.species === 'other' ? customSpecies.trim() : null,
+        breed: formData.breed || null,
+        birth_date: formatDateForDB(birthDate),
+        photo_url: photoUrl,
+        owner_name: formData.ownerName,
+        owner_phone: formData.ownerPhone,
+        owner_email: formData.ownerEmail || null,
+        address: fullAddress || null,
+        notes: formData.notes || null,
+        updated_at: new Date().toISOString(),
+      });
 
-      if (error) {
-        console.error(error);
-        Alert.alert('Erro', 'Não foi possível atualizar o pet. Tente novamente.');
-      } else {
-        Alert.alert('Sucesso', 'Pet atualizado com sucesso!', [
-          { text: 'OK', onPress: () => navigation.goBack() },
-        ]);
-      }
+      setShowSuccessModal(true);
     } catch (error) {
       console.error(error);
       Alert.alert('Erro', 'Ocorreu um erro ao atualizar o pet.');
@@ -436,13 +448,31 @@ export default function EditPetScreen({ navigation, route }: Props) {
           style: 'destructive',
           onPress: async () => {
             setLoading(true);
-            const { error } = await supabase.from('pets').delete().eq('id', pet.id);
-            setLoading(false);
-
-            if (error) {
+            try {
+              // Deleta o pet e-Pet
+              await deleteDoc(doc(firestore, 'pets', pet.id));
+              // Deleta o documento espelho na coleção 'pet' (4YouPet), se existir
+              const mirrorSnap = await getDocs(
+                query(collection(firestore, 'pet'), where('epet_id', '==', pet.id))
+              );
+              await Promise.all(mirrorSnap.docs.map(d => deleteDoc(d.ref)));
+              // Limpa o cache de último pet acessado para este usuário
+              if (user) {
+                const cached = await AsyncStorage.getItem(lastPetKey(user.uid)).catch(() => null);
+                if (cached) {
+                  try {
+                    const cachedPet = JSON.parse(cached);
+                    if (cachedPet?.id === pet.id) {
+                      await AsyncStorage.removeItem(lastPetKey(user.uid));
+                    }
+                  } catch { /* ignora */ }
+                }
+              }
+              navigation.popToTop();
+            } catch (err) {
               Alert.alert('Erro', 'Não foi possível excluir o pet.');
-            } else {
-              navigation.navigate('Dashboard');
+            } finally {
+              setLoading(false);
             }
           },
         },
@@ -873,6 +903,29 @@ export default function EditPetScreen({ navigation, route }: Props) {
           </TouchableOpacity>
         </TouchableOpacity>
       </Modal>
+
+      <Modal
+        visible={showSuccessModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => { setShowSuccessModal(false); navigation.goBack(); }}
+      >
+        <View style={styles.successOverlay}>
+          <View style={styles.successModalCard}>
+            <Ionicons name="checkmark-circle" size={64} color="#10B981" style={{ marginBottom: 12 }} />
+            <Text style={styles.successTitle}>Pet atualizado!</Text>
+            <Text style={styles.successDescription}>
+              As informações do pet foram salvas com sucesso.
+            </Text>
+            <TouchableOpacity
+              style={styles.successButton}
+              onPress={() => { setShowSuccessModal(false); navigation.goBack(); }}
+            >
+              <Text style={styles.successButtonText}>OK</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }
@@ -1269,5 +1322,51 @@ const styles = StyleSheet.create({
     fontSize: 15,
     color: colors.primary,
     fontWeight: '600',
+  },
+  successOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.55)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 24,
+  },
+  successModalCard: {
+    width: '100%',
+    maxWidth: 360,
+    backgroundColor: '#fff',
+    borderRadius: 20,
+    paddingHorizontal: 24,
+    paddingVertical: 28,
+    alignItems: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.2,
+    shadowRadius: 16,
+    elevation: 10,
+  },
+  successTitle: {
+    fontSize: 22,
+    fontWeight: '700',
+    color: colors.textPrimary,
+    marginBottom: 8,
+  },
+  successDescription: {
+    fontSize: 15,
+    color: colors.gray700,
+    textAlign: 'center',
+    lineHeight: 22,
+    marginBottom: 20,
+  },
+  successButton: {
+    width: '100%',
+    backgroundColor: colors.primary,
+    borderRadius: 12,
+    paddingVertical: 14,
+    alignItems: 'center',
+  },
+  successButtonText: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#fff',
   },
 });

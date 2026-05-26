@@ -6,7 +6,7 @@
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
-    "newArchEnabled": true,
+    "newArchEnabled": false,
     "description": "Identificação digital para pets - Sistema completo de carteira digital com QR Code para identificação rápida e segura do seu animal de estimação.",
     "splash": {
       "image": "./assets/splash.png",
@@ -18,7 +18,7 @@
     ],
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.petid.app",
+      "bundleIdentifier": "com.epet",
       "buildNumber": "1"
     },
     "android": {
@@ -26,12 +26,13 @@
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#22B14C"
       },
-      "package": "com.petid.app",
+      "package": "com.epet",
       "versionCode": 1,
       "permissions": [
         "android.permission.CAMERA",
         "android.permission.READ_EXTERNAL_STORAGE",
-        "android.permission.WRITE_EXTERNAL_STORAGE"
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.RECORD_AUDIO"
       ]
     },
     "web": {
@@ -55,10 +56,10 @@
       "expo-asset",
       "expo-font"
     ],
-    "owner": "matheusluminatti",
+    "owner": "e-pet",
     "extra": {
       "eas": {
-        "projectId": "8bd89f4f-af1a-4082-b80d-8181686a127f"
+        "projectId": "9943f0ba-378e-42b5-807e-b352814b2f4c"
       }
     }
   }

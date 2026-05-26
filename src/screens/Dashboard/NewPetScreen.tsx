@@ -1,3 +1,11 @@
+﻿/**
+ * NewPetScreen — formulário de cadastro de novo pet.
+ *
+ * Permite ao usuário preencher todos os dados do pet (nome, espécie, raça,
+ * data de nascimento, foto, endereço, tutor e vacinas iniciais),
+ * fazer upload da foto para o Firebase Storage, salvar o pet no
+ * Firestore (coleção 'pets') e registrar na coleção 4YouPet.
+ */
 import React, { useState, useEffect } from 'react';
 import {
   View,
@@ -6,28 +14,30 @@ import {
   TouchableOpacity,
   StyleSheet,
   ScrollView,
-  Alert,
   Image,
   KeyboardAvoidingView,
   Platform,
   Modal,
   ActivityIndicator,
 } from 'react-native';
+import { Alert } from '../../lib/alert';
 import { Ionicons } from '@expo/vector-icons';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import * as ImagePicker from 'expo-image-picker';
-import * as FileSystem from 'expo-file-system/legacy';
-import { decode } from 'base64-arraybuffer';
-import DateTimePicker from '@react-native-community/datetimepicker';
-import { supabase } from '../../lib/supabase';
-import { useAuth } from '../../contexts/AuthContext';
-import { Address } from '../../types/database.types';
-import { colors } from '../../constants/colors';
+import uuid from 'react-native-uuid';                        // gerador de UUIDs
+import * as ImagePicker from 'expo-image-picker';            // seletor de imagem da galeria / câmera
+import DateTimePicker from '@react-native-community/datetimepicker'; // seletor nativo de data
+import { collection, addDoc, Timestamp } from 'firebase/firestore';
+import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
+import { firestore, firebaseAuth, storage } from '../../lib/firebase';
+import { useAuth } from '../../contexts/AuthContext';         // usuário autenticado
+import { Address } from '../../types/database.types';         // tipo do endereço
+import { colors } from '../../constants/colors';              // paleta de cores
 
 type Props = {
   navigation: NativeStackNavigationProp<any>;
 };
 
+/** Opções de espécie exibidas como botões seleccionáveis */
 const speciesOptions = [
   { id: 'dog', label: 'Cachorro', icon: 'paw' as const },
   { id: 'cat', label: 'Gato', icon: 'paw' as const },
@@ -35,29 +45,120 @@ const speciesOptions = [
   { id: 'other', label: 'Outro', icon: 'ellipse' as const },
 ];
 
+/**
+ * generatePetId — gera um ID único e legível para o pet no formato PET-XXXX-XXXX.
+ * Usa UUID v4 como base garantindo unicidade global.
+ */
 const generatePetId = (): string => {
-  const part1 = Math.floor(100 + Math.random() * 900);
-  const part2 = Math.floor(100 + Math.random() * 900);
-  return `Pet-${part1}-${part2}`;
+  const raw = (uuid.v4() as string).replace(/-/g, '').toUpperCase();
+  return `PET-${raw.substring(0, 4)}-${raw.substring(4, 8)}`;
+};
+
+/** Lista de vacinas comuns pré-definidas para facilitar o preenchimento */
+const COMMON_VACCINES = [
+  'V8 / V10 (Polivalente)',
+  'Antirrábica',
+  'Gripe Canina (Tosse de Canil)',
+  'Leishmaniose',
+  'Giárdia',
+  'Tríplice Felina (V3)',
+  'Quádrupla Felina (V4)',
+  'FeLV (Leucemia Felina)',
+  'FIV / FeLV',
+  'Raiva Felina',
+  'Outra',
+];
+
+/** Aplica máscara de data no formato DD/MM/AAAA conforme o usuário digita, impedindo valores inválidos */
+function maskDateInput(value: string): string {
+  let nums = value.replace(/\D/g, '');
+  // Clamp dia: primeiro dígito 0-3; se 3, segundo dígito só 0-1
+  if (nums.length >= 1 && parseInt(nums[0]) > 3) nums = '3' + nums.slice(1);
+  if (nums.length >= 2) {
+    if (nums[0] === '3' && parseInt(nums[1]) > 1) nums = nums[0] + '1' + nums.slice(2);
+    if (nums[0] === '0' && nums[1] === '0') nums = nums[0] + '1' + nums.slice(2);
+  }
+  // Clamp mês: primeiro dígito 0-1; se 1, segundo dígito só 0-2
+  if (nums.length >= 3 && parseInt(nums[2]) > 1) nums = nums.slice(0, 2) + '1' + nums.slice(3);
+  if (nums.length >= 4) {
+    if (nums[2] === '1' && parseInt(nums[3]) > 2) nums = nums.slice(0, 3) + '2' + nums.slice(4);
+    if (nums[2] === '0' && nums[3] === '0') nums = nums.slice(0, 3) + '1' + nums.slice(4);
+  }
+  nums = nums.slice(0, 8);
+  if (nums.length <= 2) return nums;
+  if (nums.length <= 4) return `${nums.slice(0, 2)}/${nums.slice(2)}`;
+  return `${nums.slice(0, 2)}/${nums.slice(2, 4)}/${nums.slice(4)}`;
+}
+
+/** Converte data no formato DD/MM/AAAA para AAAA-MM-DD (padrão ISO para o banco) */
+function parseDateBR(value: string): string {
+  const cleaned = value.replace(/\D/g, '');
+  if (cleaned.length !== 8) return '';
+  return `${cleaned.slice(4, 8)}-${cleaned.slice(2, 4)}-${cleaned.slice(0, 2)}`;
+}
+
+/** Valida se uma string no formato DD/MM/AAAA representa uma data válida */
+function isValidDateBR(value: string): boolean {
+  const d = value.replace(/\D/g, '');
+  if (d.length !== 8) return false;
+  const day = parseInt(d.slice(0, 2), 10);
+  const month = parseInt(d.slice(2, 4), 10);
+  const year = parseInt(d.slice(4, 8), 10);
+  const date = new Date(year, month - 1, day);
+  return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day;
+}
+
+/** Representa uma vacina em preenchimento antes de ser salva no banco */
+type VaccineDraft = {
+  name: string;
+  date_applied: string;
+  next_due_date: string;
+  veterinarian: string;
+};
+
+/** Valor inicial vazio para o formulário de vacina */
+const emptyVaccineForm: VaccineDraft = {
+  name: '',
+  date_applied: '',
+  next_due_date: '',
+  veterinarian: '',
 };
 
 export default function NewPetScreen({ navigation }: Props) {
-  const { user } = useAuth();
-  const [loading, setLoading] = useState(false);
-  const [photoUri, setPhotoUri] = useState<string | null>(null);
-  const [birthDate, setBirthDate] = useState<Date | null>(null);
-  const [showDatePicker, setShowDatePicker] = useState(false);
+  const { user } = useAuth(); // usuário autenticado
+
+  // --- Estados gerais -----------------------------------------------------------
+  const [loading, setLoading] = useState(false);            // indica envio em andamento
+  const [showSuccessModal, setShowSuccessModal] = useState(false);
+  const [createdPetName, setCreatedPetName] = useState('');
+  const [photoUri, setPhotoUri] = useState<string | null>(null); // URI local da foto escolhida
+  const [birthDate, setBirthDate] = useState<Date | null>(null); // data de nascimento do pet
+  const [showDatePicker, setShowDatePicker] = useState(false);   // controla o DateTimePicker
+
+  // --- Endereço ------------------------------------------------------------------
   const [street, setStreet] = useState('');
   const [number, setNumber] = useState('');
   const [complement, setComplement] = useState('');
-  const [savedAddresses, setSavedAddresses] = useState<Address[]>([]);
+  const [savedAddresses, setSavedAddresses] = useState<Address[]>([]); // endereços salvos do usuário
   const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null);
-  const [showAddressModal, setShowAddressModal] = useState(false);
-  const [customSpecies, setCustomSpecies] = useState('');
-  const [validatingSpecies, setValidatingSpecies] = useState(false);
-  const [speciesValidationResult, setSpeciesValidationResult] = useState<'valid' | 'invalid' | null>(null);
-  const [validationTimeout, setValidationTimeout] = useState<NodeJS.Timeout | null>(null);
+  const [showAddressModal, setShowAddressModal] = useState(false);     // modal de seleção de endereço
 
+  // --- Espécie customizada -------------------------------------------------------
+  const [customSpecies, setCustomSpecies] = useState('');              // texto da espécie "Outro"
+  const [validatingSpecies, setValidatingSpecies] = useState(false);   // indicador de validação assíncrona
+  const [speciesValidationResult, setSpeciesValidationResult] = useState<'valid' | 'invalid' | null>(null);
+  const [validationTimeout, setValidationTimeout] = useState<NodeJS.Timeout | null>(null); // debounce timer
+
+  // --- Vacinas iniciais ----------------------------------------------------------
+  const [initialVaccines, setInitialVaccines] = useState<VaccineDraft[]>([]); // lista de vacinas a cadastrar
+  const [showVaccineModal, setShowVaccineModal] = useState(false);             // modal de adicionar vacina
+  const [showCommonVaccines, setShowCommonVaccines] = useState(false);         // lista de vacinas comuns
+  const [vaccineForm, setVaccineForm] = useState<VaccineDraft>(emptyVaccineForm); // campos do formulário de vacina
+
+  // --- Peso inicial -------------------------------------------------------------
+  const [initialPeso, setInitialPeso] = useState(''); // peso em kg ao cadastrar o pet
+
+  // --- Dados principais do pet ---------------------------------------------------
   const [formData, setFormData] = useState({
     name: '',
     species: 'dog' as 'dog' | 'cat' | 'bird' | 'other',
@@ -68,30 +169,33 @@ export default function NewPetScreen({ navigation }: Props) {
     notes: '',
   });
 
+  // Carrega os endereços salvos ao montar o componente
   useEffect(() => {
     fetchSavedAddresses();
   }, []);
 
+  /** Busca os endereços cadastrados do usuário no Firestore e auto-seleciona o padrão */
   const fetchSavedAddresses = async () => {
     if (!user) return;
 
-    const { data, error } = await supabase
-      .from('addresses')
-      .select('*')
-      .eq('user_id', user.id)
-      .order('is_default', { ascending: false })
-      .order('created_at', { ascending: false });
+    try {
+      const { getDocs, collection: col, query: q, where, orderBy } = await import('firebase/firestore');
+      const snapshot = await getDocs(
+        q(col(firestore, 'users', user.uid, 'addresses'), where('user_id', '==', user.uid))
+      );
+      const addrs = snapshot.docs
+        .map(d => ({ id: d.id, ...d.data() } as Address))
+        .sort((a, b) => (b.is_default ? 1 : 0) - (a.is_default ? 1 : 0));
 
-    if (data) {
-      setSavedAddresses(data as any);
-      // Auto-seleciona o endereço padrão
-      const defaultAddr = (data as any[]).find((addr: any) => addr.is_default);
-      if (defaultAddr) {
-        handleSelectAddress(defaultAddr);
-      }
+      setSavedAddresses(addrs);
+      const defaultAddr = addrs.find(a => a.is_default);
+      if (defaultAddr) handleSelectAddress(defaultAddr);
+    } catch (err) {
+      console.error('Erro ao buscar endereços:', err);
     }
   };
 
+  /** Preenche os campos de endereço com os dados do endereço selecionado */
   const handleSelectAddress = (address: Address) => {
     setSelectedAddressId(address.id);
     setStreet(address.street);
@@ -114,6 +218,7 @@ export default function NewPetScreen({ navigation }: Props) {
     }
   };
 
+  /** Formata uma data para exibição no padrão brasileiro DD/MM/AAAA */
   const formatDateDisplay = (date: Date) => {
     return date.toLocaleDateString('pt-BR', {
       day: '2-digit',
@@ -122,6 +227,7 @@ export default function NewPetScreen({ navigation }: Props) {
     });
   };
 
+  /** Limpa os campos de endereço e a seleção ativa */
   const handleClearAddress = () => {
     setSelectedAddressId(null);
     setStreet('');
@@ -129,6 +235,10 @@ export default function NewPetScreen({ navigation }: Props) {
     setComplement('');
   };
 
+  /**
+   * validateCustomSpeciesDebounced — aciona a validação da espécie com debounce de 800ms.
+   * Evita chamadas excessivas enquanto o usuário ainda está digitando.
+   */
   const validateCustomSpeciesDebounced = (species: string) => {
     // Limpa timeout anterior
     if (validationTimeout) {
@@ -151,6 +261,11 @@ export default function NewPetScreen({ navigation }: Props) {
     setValidationTimeout(timeout);
   };
 
+  /**
+   * validateCustomSpecies — verifica se a espécie digitada está na lista de animais aceitos.
+   * Rejeita números, caracteres especiais e strings muito curtas/longas.
+   * Retorna true somente se a espécie for reconhecida e válida.
+   */
   const validateCustomSpecies = async (species: string): Promise<boolean> => {
     if (!species || species.trim().length < 2) return false;
     
@@ -211,6 +326,10 @@ export default function NewPetScreen({ navigation }: Props) {
     }
   };
 
+  /**
+   * calculateAge — calcula e formata a idade do pet a partir da data de nascimento.
+   * Retorna texto como "2 anos", "3 meses" ou "5 dias".
+   */
   const calculateAge = (birthDate: Date | null): string => {
     if (!birthDate) return '';
     
@@ -241,6 +360,7 @@ export default function NewPetScreen({ navigation }: Props) {
     }
   };
 
+  /** Converte um objeto Date para a string AAAA-MM-DD usada no banco de dados */
   const formatDateForDB = (date: Date | null): string | null => {
     if (!date) return null;
     const year = date.getFullYear();
@@ -249,6 +369,7 @@ export default function NewPetScreen({ navigation }: Props) {
     return `${year}-${month}-${day}`;
   };
 
+  /** Concatena rua, número e complemento em uma única string de endereço */
   const buildFullAddress = (street: string, number: string, complement: string): string => {
     if (!street) return '';
     let address = street;
@@ -257,6 +378,7 @@ export default function NewPetScreen({ navigation }: Props) {
     return address;
   };
 
+  /** Abre a galeria de fotos para escolher a foto do pet */
   const pickImage = async () => {
     const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (status !== 'granted') {
@@ -276,6 +398,7 @@ export default function NewPetScreen({ navigation }: Props) {
     }
   };
 
+  /** Abre a câmera para tirar uma foto do pet */
   const takePhoto = async () => {
     const { status } = await ImagePicker.requestCameraPermissionsAsync();
     if (status !== 'granted') {
@@ -294,6 +417,7 @@ export default function NewPetScreen({ navigation }: Props) {
     }
   };
 
+  /** Exibe um Alert com as opções de adicionar foto (câmera ou galeria) */
   const showPhotoOptions = () => {
     Alert.alert('Adicionar Foto', 'Como você deseja adicionar a foto?', [
       { text: 'Câmera', onPress: takePhoto },
@@ -302,36 +426,40 @@ export default function NewPetScreen({ navigation }: Props) {
     ]);
   };
 
+  /**
+   * uploadPhoto — faz upload da foto do pet para o Firebase Storage.
+   *
+   * envia ao Firebase Storage
+   * e retorna a URL pública gerada.
+   */
   const uploadPhoto = async (uri: string): Promise<string | null> => {
     try {
-      const base64 = await FileSystem.readAsStringAsync(uri, {
-        encoding: 'base64',
-      });
-      
       const fileExt = uri.split('.').pop()?.toLowerCase() || 'jpg';
-      const fileName = `${user?.id}/${Date.now()}.${fileExt}`;
       const contentType = fileExt === 'png' ? 'image/png' : 'image/jpeg';
+      const fileName = `pet-photos/${user?.uid}/${Date.now()}.${fileExt}`;
 
-      const { error: uploadError } = await supabase.storage
-        .from('pet-photos')
-        .upload(fileName, decode(base64), {
-          contentType,
-          upsert: true,
-        });
-
-      if (uploadError) {
-        console.error('Upload error:', uploadError);
-        return null;
-      }
-
-      const { data } = supabase.storage.from('pet-photos').getPublicUrl(fileName);
-      return data.publicUrl;
+      const response = await fetch(uri);
+      const blob = await response.blob();
+      const storageRef = ref(storage, fileName);
+      await uploadBytes(storageRef, blob, { contentType });
+      return await getDownloadURL(storageRef);
     } catch (error) {
       console.error('Photo upload failed:', error);
       return null;
     }
   };
 
+  /**
+   * handleSubmit — valida o formulário, salva o pet no Firestore ('pets')
+   * e registra na coleção 4YouPet ('pet').
+   *
+   * Etapas:
+   * 1. Valida campos obrigatórios e espécie customizada.
+   * 2. Faz upload da foto (se houver).
+   * 3. Insere o pet na coleção 'pets' do Firestore.
+   * 4. Insere as vacinas iniciais na subcoleção 'pets/{petId}/vaccines'.
+   * 5. Cria o documento correspondente na coleção 'pet' do Firestore (4YouPet).
+   */
   const handleSubmit = async () => {
     if (!formData.name || !formData.ownerName || !formData.ownerPhone) {
       Alert.alert('Campos obrigatórios', 'Preencha nome do pet, nome do tutor e telefone.');
@@ -360,16 +488,18 @@ export default function NewPetScreen({ navigation }: Props) {
     setLoading(true);
 
     try {
-      let photoUrl = null;
+      let photoUrl: string | null = null;
       if (photoUri) {
         photoUrl = await uploadPhoto(photoUri);
       }
 
       const fullAddress = buildFullAddress(street, number, complement);
       const petId = generatePetId();
+      const uid = user!.uid;
 
-      const { error } = await supabase.from('pets').insert({
-        user_id: user!.id,
+      // Salva o pet na coleção 'pets'
+      const petDocRef = await addDoc(collection(firestore, 'pets'), {
+        user_id: uid,
         pet_id: petId,
         name: formData.name,
         species: formData.species,
@@ -383,16 +513,62 @@ export default function NewPetScreen({ navigation }: Props) {
         owner_email: formData.ownerEmail || null,
         address: fullAddress || null,
         notes: formData.notes || null,
-      } as any);
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      });
 
-      if (error) {
-        console.error(error);
-        Alert.alert('Erro', 'Não foi possível cadastrar o pet.');
-      } else {
-        Alert.alert('Sucesso', 'Pet cadastrado com sucesso!', [
-          { text: 'OK', onPress: () => navigation.goBack() },
-        ]);
+      // Salva as vacinas iniciais na subcoleção
+      const validVaccines = initialVaccines.filter(v => v.name && isValidDateBR(v.date_applied));
+      await Promise.all(validVaccines.map(v =>
+        addDoc(collection(firestore, 'pets', petDocRef.id, 'vaccines'), {
+          pet_id: petDocRef.id,
+          name: v.name,
+          date_applied: parseDateBR(v.date_applied),
+          next_due_date: v.next_due_date && isValidDateBR(v.next_due_date)
+            ? parseDateBR(v.next_due_date)
+            : null,
+          veterinarian: v.veterinarian || null,
+          batch: null,
+          notes: null,
+          created_at: new Date().toISOString(),
+        })
+      ));
+
+      // Salva o peso inicial na subcoleção 'weights' (se informado)
+      const pesoNum = parseFloat(initialPeso.replace(',', '.'));
+      if (initialPeso.trim() && !isNaN(pesoNum) && pesoNum > 0) {
+        await addDoc(collection(firestore, 'pets', petDocRef.id, 'weights'), {
+          peso: pesoNum,
+          data: new Date().toLocaleDateString('pt-BR'),
+          observacao: 'Peso inicial ao cadastro',
+          created_at: new Date().toISOString(),
+        });
       }
+
+      // Sincroniza o pet com o 4YouPet (coleção 'pet')
+      try {
+        const firebaseUid = firebaseAuth.currentUser?.uid;
+        if (firebaseUid) {
+          await addDoc(collection(firestore, 'pet'), {
+            pet_id: petId,
+            epet_id: petDocRef.id,
+            name: formData.name,
+            breed: formData.breed || null,
+            birth: birthDate ? Timestamp.fromDate(birthDate) : null,
+            size: null,
+            color: null,
+            castrado: false,
+            images: photoUrl ? [photoUrl] : [],
+            vacinas: [],
+            user_id: firebaseUid,
+          });
+        }
+      } catch (fbErr: any) {
+        console.warn('[Firebase] Falha ao espelhar pet no 4YouPet:', fbErr.message);
+      }
+
+      setCreatedPetName(formData.name);
+      setShowSuccessModal(true);
     } catch (error) {
       console.error(error);
       Alert.alert('Erro', 'Ocorreu um erro ao cadastrar o pet.');
@@ -709,6 +885,72 @@ export default function NewPetScreen({ navigation }: Props) {
           />
         </View>
 
+        {/* Peso Inicial */}
+        <View style={styles.vaccineHeader}>
+          <Text style={styles.sectionTitle}>Peso Atual</Text>
+          <Text style={styles.sectionSubtitle}>Opcional</Text>
+        </View>
+        <View style={styles.inputContainer}>
+          <Ionicons name="scale-outline" size={20} color={colors.gray500} style={styles.inputIcon} />
+          <TextInput
+            style={styles.input}
+            placeholder="Ex: 4.5"
+            placeholderTextColor={colors.gray500}
+            value={initialPeso}
+            onChangeText={setInitialPeso}
+            keyboardType="decimal-pad"
+          />
+          <Text style={styles.inputSuffix}>kg</Text>
+        </View>
+
+        {/* Vacinas Iniciais */}
+        <View style={styles.vaccineHeader}>
+          <Text style={styles.sectionTitle}>Vacinas</Text>
+          <Text style={styles.sectionSubtitle}>Opcional</Text>
+        </View>
+
+        {initialVaccines.length > 0 && (
+          <View style={styles.vaccineList}>
+            {initialVaccines.map((vaccine, index) => (
+              <View key={index} style={styles.vaccineCard}>
+                <View style={styles.vaccineCardInfo}>
+                  <View style={styles.vaccineIconContainer}>
+                    <Ionicons name="medical" size={18} color={colors.primary} />
+                  </View>
+                  <View style={styles.vaccineCardText}>
+                    <Text style={styles.vaccineCardName}>{vaccine.name}</Text>
+                    <Text style={styles.vaccineCardDate}>Aplicada em: {vaccine.date_applied}</Text>
+                    {vaccine.next_due_date ? (
+                      <Text style={styles.vaccineCardNext}>Próxima: {vaccine.next_due_date}</Text>
+                    ) : null}
+                    {vaccine.veterinarian ? (
+                      <Text style={styles.vaccineCardVet}>Vet: {vaccine.veterinarian}</Text>
+                    ) : null}
+                  </View>
+                </View>
+                <TouchableOpacity
+                  onPress={() => setInitialVaccines(prev => prev.filter((_, i) => i !== index))}
+                  style={styles.vaccineRemoveButton}
+                >
+                  <Ionicons name="close-circle" size={22} color={colors.error} />
+                </TouchableOpacity>
+              </View>
+            ))}
+          </View>
+        )}
+
+        <TouchableOpacity
+          style={styles.addVaccineButton}
+          onPress={() => {
+            setVaccineForm(emptyVaccineForm);
+            setShowCommonVaccines(false);
+            setShowVaccineModal(true);
+          }}
+        >
+          <Ionicons name="add-circle-outline" size={22} color={colors.primary} />
+          <Text style={styles.addVaccineText}>Adicionar Vacina</Text>
+        </TouchableOpacity>
+
         {/* Botão de Cadastrar */}
         <TouchableOpacity
           style={[styles.submitButton, loading && styles.submitButtonDisabled]}
@@ -814,6 +1056,211 @@ export default function NewPetScreen({ navigation }: Props) {
             </View>
           </TouchableOpacity>
         </TouchableOpacity>
+      </Modal>
+
+      {/* Modal de Adicionar Vacina */}
+      <Modal
+        visible={showVaccineModal}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setShowVaccineModal(false)}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={{ flex: 1 }}
+        >
+          <TouchableOpacity
+            style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)' }}
+            activeOpacity={1}
+            onPress={() => setShowVaccineModal(false)}
+          />
+          <View style={styles.vaccineModalContent}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Nova Vacina</Text>
+              <TouchableOpacity onPress={() => setShowVaccineModal(false)}>
+                <Ionicons name="close" size={24} color={colors.gray600} />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView showsVerticalScrollIndicator={false} nestedScrollEnabled>
+              {/* Nome */}
+              <Text style={styles.vaccineFieldLabel}>Nome da vacina *</Text>
+              <View style={[styles.vaccineInputContainer, showCommonVaccines && styles.vaccineInputActive]}>
+                <Ionicons name="medical-outline" size={20} color={colors.gray500} style={styles.inputIcon} />
+                <TextInput
+                  style={[styles.input, { flex: 1 }]}
+                  placeholder="Nome da vacina"
+                  placeholderTextColor={colors.gray500}
+                  value={vaccineForm.name}
+                  onChangeText={(text) => setVaccineForm({ ...vaccineForm, name: text })}
+                  onFocus={() => setShowCommonVaccines(false)}
+                />
+                <TouchableOpacity onPress={() => setShowCommonVaccines(!showCommonVaccines)}>
+                  <Ionicons
+                    name={showCommonVaccines ? 'chevron-up' : 'chevron-down'}
+                    size={20}
+                    color={colors.gray500}
+                  />
+                </TouchableOpacity>
+              </View>
+
+              {showCommonVaccines && (
+                <View style={styles.commonVaccinesList}>
+                  {COMMON_VACCINES.map((v) => (
+                    <TouchableOpacity
+                      key={v}
+                      style={[
+                        styles.commonVaccineItem,
+                        vaccineForm.name === v && styles.commonVaccineItemSelected,
+                      ]}
+                      onPress={() => {
+                        setVaccineForm({ ...vaccineForm, name: v === 'Outra' ? '' : v });
+                        setShowCommonVaccines(false);
+                      }}
+                    >
+                      <Text style={[
+                        styles.commonVaccineText,
+                        vaccineForm.name === v && styles.commonVaccineTextSelected,
+                      ]}>
+                        {v}
+                      </Text>
+                      {vaccineForm.name === v && (
+                        <Ionicons name="checkmark" size={16} color={colors.primary} />
+                      )}
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              )}
+
+              {/* Data de aplicação */}
+              <Text style={styles.vaccineFieldLabel}>Data de aplicação *</Text>
+              <View style={styles.vaccineInputContainer}>
+                <Ionicons name="calendar-outline" size={20} color={colors.gray500} style={styles.inputIcon} />
+                <TextInput
+                  style={[styles.input, { flex: 1 }]}
+                  placeholder="dd/mm/aaaa"
+                  placeholderTextColor={colors.gray500}
+                  value={vaccineForm.date_applied}
+                  onChangeText={(text) =>
+                    setVaccineForm({ ...vaccineForm, date_applied: maskDateInput(text) })
+                  }
+                  keyboardType="numeric"
+                  maxLength={10}
+                />
+                {vaccineForm.date_applied.length === 10 && (
+                  <Ionicons
+                    name={
+                      isValidDateBR(vaccineForm.date_applied) ? 'checkmark-circle' : 'close-circle'
+                    }
+                    size={20}
+                    color={isValidDateBR(vaccineForm.date_applied) ? '#10B981' : colors.error}
+                  />
+                )}
+              </View>
+
+              {/* Próxima dose */}
+              <Text style={styles.vaccineFieldLabel}>
+                Próxima dose{' '}
+                <Text style={styles.optionalLabel}>(opcional)</Text>
+              </Text>
+              <View style={styles.vaccineInputContainer}>
+                <Ionicons name="calendar-outline" size={20} color={colors.gray500} style={styles.inputIcon} />
+                <TextInput
+                  style={[styles.input, { flex: 1 }]}
+                  placeholder="dd/mm/aaaa"
+                  placeholderTextColor={colors.gray500}
+                  value={vaccineForm.next_due_date}
+                  onChangeText={(text) =>
+                    setVaccineForm({ ...vaccineForm, next_due_date: maskDateInput(text) })
+                  }
+                  keyboardType="numeric"
+                  maxLength={10}
+                />
+              </View>
+
+              {/* Veterinário */}
+              <Text style={styles.vaccineFieldLabel}>
+                Veterinário{' '}
+                <Text style={styles.optionalLabel}>(opcional)</Text>
+              </Text>
+              <View style={[styles.vaccineInputContainer, { marginBottom: 8 }]}>
+                <Ionicons name="person-outline" size={20} color={colors.gray500} style={styles.inputIcon} />
+                <TextInput
+                  style={[styles.input, { flex: 1 }]}
+                  placeholder="Nome do veterinário"
+                  placeholderTextColor={colors.gray500}
+                  value={vaccineForm.veterinarian}
+                  onChangeText={(text) => setVaccineForm({ ...vaccineForm, veterinarian: text })}
+                />
+              </View>
+            </ScrollView>
+
+            <View style={styles.vaccineModalButtons}>
+              <TouchableOpacity
+                style={styles.vaccineCancelButton}
+                onPress={() => setShowVaccineModal(false)}
+              >
+                <Text style={styles.vaccineCancelText}>Cancelar</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.vaccineSaveButton}
+                onPress={() => {
+                  if (!vaccineForm.name.trim()) {
+                    Alert.alert('Atenção', 'Informe o nome da vacina.');
+                    return;
+                  }
+                  if (!isValidDateBR(vaccineForm.date_applied)) {
+                    Alert.alert('Atenção', 'Informe uma data de aplicação válida (dd/mm/aaaa).');
+                    return;
+                  }
+                  if (vaccineForm.next_due_date && !isValidDateBR(vaccineForm.next_due_date)) {
+                    Alert.alert('Atenção', 'A data da próxima dose está inválida.');
+                    return;
+                  }
+                  setInitialVaccines(prev => [...prev, { ...vaccineForm }]);
+                  setShowVaccineModal(false);
+                }}
+              >
+                <Ionicons name="add-circle" size={20} color="#fff" />
+                <Text style={styles.vaccineSaveText}>Adicionar</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      <Modal
+        visible={showSuccessModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          setShowSuccessModal(false);
+          navigation.goBack();
+        }}
+      >
+        <View style={styles.successOverlay}>
+          <View style={styles.successModalCard}>
+            <View style={styles.successIconContainer}>
+              <Ionicons name="checkmark-circle" size={64} color="#10B981" />
+            </View>
+            <Text style={styles.successTitle}>Pet cadastrado!</Text>
+            <Text style={styles.successDescription}>
+              {createdPetName
+                ? `${createdPetName} foi cadastrado com sucesso.`
+                : 'Seu pet foi cadastrado com sucesso.'}
+            </Text>
+
+            <TouchableOpacity
+              style={styles.successButton}
+              onPress={() => {
+                setShowSuccessModal(false);
+                navigation.goBack();
+              }}
+            >
+              <Text style={styles.successButtonText}>Ir para meus pets</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
       </Modal>
     </KeyboardAvoidingView>
   );
@@ -970,6 +1417,11 @@ const styles = StyleSheet.create({
   },
   inputIcon: {
     marginRight: 12,
+  },
+  inputSuffix: {
+    fontSize: 14,
+    color: colors.gray500,
+    paddingRight: 4,
   },
   input: {
     flex: 1,
@@ -1211,5 +1663,237 @@ const styles = StyleSheet.create({
     fontSize: 15,
     color: colors.primary,
     fontWeight: '600',
+  },
+  vaccineHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 8,
+    marginBottom: 12,
+  },
+  sectionSubtitle: {
+    fontSize: 12,
+    color: colors.gray500,
+    fontWeight: '500',
+  },
+  vaccineList: {
+    gap: 10,
+    marginBottom: 12,
+  },
+  vaccineCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#fff',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.gray300,
+    padding: 12,
+  },
+  vaccineCardInfo: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  vaccineIconContainer: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: colors.tertiary,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  vaccineCardText: {
+    flex: 1,
+  },
+  vaccineCardName: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.textPrimary,
+    marginBottom: 2,
+  },
+  vaccineCardDate: {
+    fontSize: 12,
+    color: colors.gray600,
+  },
+  vaccineCardNext: {
+    fontSize: 12,
+    color: colors.primary,
+    fontWeight: '500',
+    marginTop: 1,
+  },
+  vaccineCardVet: {
+    fontSize: 12,
+    color: colors.gray500,
+    marginTop: 1,
+  },
+  vaccineRemoveButton: {
+    padding: 4,
+  },
+  addVaccineButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: colors.tertiary,
+    borderRadius: 12,
+    paddingVertical: 14,
+    marginBottom: 24,
+    borderWidth: 1.5,
+    borderColor: colors.secondary,
+  },
+  addVaccineText: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: colors.primary,
+  },
+  vaccineModalContent: {
+    backgroundColor: '#fff',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    maxHeight: '88%',
+    paddingTop: 24,
+    paddingHorizontal: 24,
+    paddingBottom: Platform.OS === 'ios' ? 36 : 24,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.15,
+    shadowRadius: 12,
+    elevation: 10,
+  },
+  vaccineFieldLabel: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.textPrimary,
+    marginBottom: 8,
+    marginTop: 16,
+  },
+  optionalLabel: {
+    fontSize: 12,
+    color: colors.gray500,
+    fontWeight: '400',
+  },
+  vaccineInputContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.backgroundLight,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.gray300,
+    paddingHorizontal: 16,
+  },
+  vaccineInputActive: {
+    borderColor: colors.primary,
+  },
+  commonVaccinesList: {
+    backgroundColor: '#fff',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.gray300,
+    marginTop: 4,
+    marginBottom: 4,
+    overflow: 'hidden',
+  },
+  commonVaccineItem: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.gray200,
+  },
+  commonVaccineItemSelected: {
+    backgroundColor: colors.tertiary,
+  },
+  commonVaccineText: {
+    fontSize: 14,
+    color: colors.textPrimary,
+  },
+  commonVaccineTextSelected: {
+    fontWeight: '600',
+    color: colors.primary,
+  },
+  vaccineModalButtons: {
+    flexDirection: 'row',
+    gap: 12,
+    marginTop: 20,
+  },
+  vaccineCancelButton: {
+    flex: 1,
+    paddingVertical: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.gray200,
+    borderRadius: 12,
+  },
+  vaccineCancelText: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: colors.gray700,
+  },
+  vaccineSaveButton: {
+    flex: 2,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: colors.primary,
+    borderRadius: 12,
+    paddingVertical: 14,
+  },
+  vaccineSaveText: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#fff',
+  },
+  successOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.55)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 24,
+  },
+  successModalCard: {
+    width: '100%',
+    maxWidth: 360,
+    backgroundColor: '#fff',
+    borderRadius: 20,
+    paddingHorizontal: 24,
+    paddingVertical: 28,
+    alignItems: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.2,
+    shadowRadius: 16,
+    elevation: 10,
+  },
+  successIconContainer: {
+    marginBottom: 12,
+  },
+  successTitle: {
+    fontSize: 22,
+    fontWeight: '700',
+    color: colors.textPrimary,
+    marginBottom: 8,
+  },
+  successDescription: {
+    fontSize: 15,
+    color: colors.gray700,
+    textAlign: 'center',
+    lineHeight: 22,
+    marginBottom: 20,
+  },
+  successButton: {
+    width: '100%',
+    backgroundColor: colors.primary,
+    borderRadius: 12,
+    paddingVertical: 14,
+    alignItems: 'center',
+  },
+  successButtonText: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#fff',
   },
 });

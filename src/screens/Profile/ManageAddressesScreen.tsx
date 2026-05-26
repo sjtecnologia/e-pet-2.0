@@ -1,3 +1,10 @@
+﻿/**
+ * ManageAddressesScreen — tela de gerenciamento de endereços do usuário.
+ *
+ * Permite listar, adicionar, editar, excluir e definir o endereço padrão.
+ * Usa a API ViaCEP para preenchimento automático a partir do CEP.
+ * Os dados são persistidos na subcoleção 'users/{uid}/addresses' do Firestore.
+ */
 import React, { useState, useEffect } from 'react';
 import {
   View,
@@ -6,15 +13,16 @@ import {
   TouchableOpacity,
   StyleSheet,
   ScrollView,
-  Alert,
   ActivityIndicator,
   Modal,
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
+import { Alert } from '../../lib/alert';
 import { Ionicons } from '@expo/vector-icons';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { supabase } from '../../lib/supabase';
+import { collection, query, where, getDocs, addDoc, updateDoc, deleteDoc, doc, writeBatch } from 'firebase/firestore';
+import { firestore } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { Address } from '../../types/database.types';
 import { colors } from '../../constants/colors';
@@ -25,13 +33,16 @@ type Props = {
 
 export default function ManageAddressesScreen({ navigation }: Props) {
   const { user } = useAuth();
-  const [addresses, setAddresses] = useState<Address[]>([]);
+  const [addresses, setAddresses] = useState<Address[]>([]);  // lista de endereços do usuário
   const [loading, setLoading] = useState(true);
-  const [showModal, setShowModal] = useState(false);
-  const [editingAddress, setEditingAddress] = useState<Address | null>(null);
+  const [showModal, setShowModal] = useState(false);          // modal de adicionar/editar endereço
+  const [editingAddress, setEditingAddress] = useState<Address | null>(null); // endereço em edição (null = novo)
   const [saving, setSaving] = useState(false);
-  const [searchingCep, setSearchingCep] = useState(false);
+  const [searchingCep, setSearchingCep] = useState(false);    // indica consulta à API ViaCEP
+  const [showSuccessModal, setShowSuccessModal] = useState(false);
+  const [successMessage, setSuccessMessage] = useState('');
 
+  // Campos do formulário de endereço
   const [formData, setFormData] = useState({
     label: '',
     cep: '',
@@ -44,23 +55,30 @@ export default function ManageAddressesScreen({ navigation }: Props) {
     fetchAddresses();
   }, []);
 
+  /** Busca os endereços salvos do usuário no Firestore */
   const fetchAddresses = async () => {
     if (!user) return;
 
     setLoading(true);
-    const { data, error } = await supabase
-      .from('addresses')
-      .select('*')
-      .eq('user_id', user.id)
-      .order('is_default', { ascending: false })
-      .order('created_at', { ascending: false });
-
-    if (data) {
-      setAddresses(data as any);
+    try {
+      const snapshot = await getDocs(
+        query(collection(firestore, 'users', user.uid, 'addresses'), where('user_id', '==', user.uid))
+      );
+      const data = snapshot.docs
+        .map(d => ({ id: d.id, ...d.data() } as Address))
+        .sort((a, b) => (b.is_default ? 1 : 0) - (a.is_default ? 1 : 0));
+      setAddresses(data);
+    } catch (err) {
+      console.error('Erro ao buscar endereços:', err);
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   };
 
+  /**
+   * searchCep — consulta a API pública ViaCEP para preencher o campo de rua
+   * automaticamente a partir do CEP informado.
+   */
   const searchCep = async () => {
     if (formData.cep.replace(/\D/g, '').length !== 8) {
       Alert.alert('Erro', 'CEP inválido. Digite 8 dígitos.');
@@ -111,49 +129,37 @@ export default function ManageAddressesScreen({ navigation }: Props) {
     setSaving(true);
     try {
       const isFirstAddress = addresses.length === 0;
+      const addressesRef = collection(firestore, 'users', user!.uid, 'addresses');
 
       if (editingAddress) {
-        const { error } = await supabase
-          .from('addresses')
-          // @ts-ignore - Supabase type issue
-          .update({
-            label: formData.label,
-            cep: formData.cep,
-            street: formData.street,
-            number: formData.number,
-            complement: formData.complement,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', editingAddress.id);
-
-        if (error) {
-          Alert.alert('Erro', 'Não foi possível atualizar o endereço');
-        } else {
-          Alert.alert('Sucesso', 'Endereço atualizado!');
-          setShowModal(false);
-          fetchAddresses();
-        }
+        await updateDoc(doc(firestore, 'users', user!.uid, 'addresses', editingAddress.id), {
+          label: formData.label,
+          cep: formData.cep,
+          street: formData.street,
+          number: formData.number,
+          complement: formData.complement,
+          updated_at: new Date().toISOString(),
+        });
+        setShowModal(false);
+        fetchAddresses();
+        setSuccessMessage('Endereço atualizado com sucesso!');
+        setShowSuccessModal(true);
       } else {
-        // @ts-ignore
-        const { error } = await supabase
-          .from('addresses')
-          .insert({
-            user_id: user!.id,
-            label: formData.label,
-            cep: formData.cep,
-            street: formData.street,
-            number: formData.number,
-            complement: formData.complement,
-            is_default: isFirstAddress,
-          } as any);
-
-        if (error) {
-          Alert.alert('Erro', 'Não foi possível adicionar o endereço');
-        } else {
-          Alert.alert('Sucesso', 'Endereço adicionado!');
-          setShowModal(false);
-          fetchAddresses();
-        }
+        await addDoc(addressesRef, {
+          user_id: user!.uid,
+          label: formData.label,
+          cep: formData.cep,
+          street: formData.street,
+          number: formData.number,
+          complement: formData.complement,
+          is_default: isFirstAddress,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        });
+        setShowModal(false);
+        fetchAddresses();
+        setSuccessMessage('Endereço adicionado com sucesso!');
+        setShowSuccessModal(true);
       }
     } catch (error) {
       Alert.alert('Erro', 'Ocorreu um erro ao salvar');
@@ -172,16 +178,13 @@ export default function ManageAddressesScreen({ navigation }: Props) {
           text: 'Excluir',
           style: 'destructive',
           onPress: async () => {
-            const { error } = await supabase
-              .from('addresses')
-              .delete()
-              .eq('id', address.id);
-
-            if (error) {
-              Alert.alert('Erro', 'Não foi possível excluir o endereço');
-            } else {
-              Alert.alert('Sucesso', 'Endereço excluído!');
+            try {
+              await deleteDoc(doc(firestore, 'users', user!.uid, 'addresses', address.id));
               fetchAddresses();
+              setSuccessMessage('Endereço excluído!');
+              setShowSuccessModal(true);
+            } catch {
+              Alert.alert('Erro', 'Não foi possível excluir o endereço');
             }
           },
         },
@@ -190,22 +193,18 @@ export default function ManageAddressesScreen({ navigation }: Props) {
   };
 
   const handleSetDefault = async (address: Address) => {
-    // Remove default de todos
-    await supabase
-      .from('addresses')
-      // @ts-ignore - Supabase type issue
-      .update({ is_default: false })
-      .eq('user_id', user!.id);
-
-    // Define o novo padrão
-    const { error } = await supabase
-      .from('addresses')
-      // @ts-ignore - Supabase type issue
-      .update({ is_default: true })
-      .eq('id', address.id);
-
-    if (!error) {
+    try {
+      const batch = writeBatch(firestore);
+      // Remove default de todos
+      addresses.forEach(a => {
+        batch.update(doc(firestore, 'users', user!.uid, 'addresses', a.id), { is_default: false });
+      });
+      // Define o novo padrão
+      batch.update(doc(firestore, 'users', user!.uid, 'addresses', address.id), { is_default: true });
+      await batch.commit();
       fetchAddresses();
+    } catch (err) {
+      console.error('Erro ao definir padrão:', err);
     }
   };
 
@@ -386,6 +385,28 @@ export default function ManageAddressesScreen({ navigation }: Props) {
             </ScrollView>
           </View>
         </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Modal de sucesso */}
+      <Modal
+        visible={showSuccessModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowSuccessModal(false)}
+      >
+        <View style={styles.successOverlay}>
+          <View style={styles.successModalCard}>
+            <Ionicons name="checkmark-circle" size={64} color="#10B981" style={{ marginBottom: 12 }} />
+            <Text style={styles.successTitle}>Pronto!</Text>
+            <Text style={styles.successDescription}>{successMessage}</Text>
+            <TouchableOpacity
+              style={styles.successButton}
+              onPress={() => setShowSuccessModal(false)}
+            >
+              <Text style={styles.successButtonText}>OK</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
       </Modal>
     </View>
   );
@@ -609,5 +630,51 @@ const styles = StyleSheet.create({
   },
   bottomPadding: {
     height: 40,
+  },
+  successOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.55)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 24,
+  },
+  successModalCard: {
+    width: '100%',
+    maxWidth: 360,
+    backgroundColor: '#fff',
+    borderRadius: 20,
+    paddingHorizontal: 24,
+    paddingVertical: 28,
+    alignItems: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.2,
+    shadowRadius: 16,
+    elevation: 10,
+  },
+  successTitle: {
+    fontSize: 22,
+    fontWeight: '700',
+    color: colors.textPrimary,
+    marginBottom: 8,
+  },
+  successDescription: {
+    fontSize: 15,
+    color: colors.gray700,
+    textAlign: 'center',
+    lineHeight: 22,
+    marginBottom: 20,
+  },
+  successButton: {
+    width: '100%',
+    backgroundColor: colors.primary,
+    borderRadius: 12,
+    paddingVertical: 14,
+    alignItems: 'center',
+  },
+  successButtonText: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#fff',
   },
 });

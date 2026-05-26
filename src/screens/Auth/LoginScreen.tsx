@@ -1,3 +1,13 @@
+﻿/**
+ * LoginScreen — tela de login do app e-Pet.
+ *
+ * Funcionalidades:
+ *  - Login com e-mail e senha via Supabase Auth
+ *  - Fallback automático: se o usuário só tem conta no 4YouPet (Firebase),
+ *    a conta e-Pet é criada automaticamente no login (lógica no AuthContext)
+ *  - Modal de recuperação de senha via Supabase (envio de e-mail de reset)
+ *  - Botão para mostrar/ocultar senha
+ */
 import React, { useState } from 'react';
 import {
   View,
@@ -5,15 +15,18 @@ import {
   TextInput,
   TouchableOpacity,
   StyleSheet,
-  Alert,
   KeyboardAvoidingView,
   Platform,
   ActivityIndicator,
   Image,
   SafeAreaView,
+  Modal,
 } from 'react-native';
+import { Alert } from '../../lib/alert';
 import { Ionicons } from '@expo/vector-icons';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { sendPasswordResetEmail } from 'firebase/auth';
+import { firebaseAuth } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { colors } from '../../constants/colors';
 
@@ -24,22 +37,69 @@ type Props = {
 export default function LoginScreen({ navigation }: Props) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [showPassword, setShowPassword] = useState(false);
+  const [loading, setLoading] = useState(false);          // Controla o indicador de carregamento do login
+  const [showPassword, setShowPassword] = useState(false); // Alterna visibilidade da senha
+  const [showForgotModal, setShowForgotModal] = useState(false); // Controla o modal de recuperação
+  const [resetEmail, setResetEmail] = useState('');        // E-mail digitado no modal de reset
+  const [resetLoading, setResetLoading] = useState(false); // Indicador do botão de envio de reset
   const { signIn } = useAuth();
 
+  /**
+   * handleLogin — valida os campos e chama signIn do AuthContext.
+   * Se o usuário precisar confirmar o e-mail (conta importada do 4YouPet),
+   * exibe uma mensagem orientando-o a verificar a caixa de entrada.
+   */
+  /** Valida formato básico de e-mail */
+  const isValidEmail = (value: string) =>
+    /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(value.trim());
+
   const handleLogin = async () => {
-    if (!email || !password) {
+    if (!email.trim() || !password) {
       Alert.alert('Erro', 'Por favor, preencha todos os campos');
       return;
     }
 
+    if (!isValidEmail(email)) {
+      Alert.alert('Erro', 'Informe um endereço de e-mail válido.');
+      return;
+    }
+
     setLoading(true);
-    const { error } = await signIn(email, password);
+    const { error } = await signIn(email.trim().toLowerCase(), password);
     setLoading(false);
 
     if (error) {
-      Alert.alert('Erro', error.message);
+      const code = (error as any).code;
+      const msg = code === 'auth/network-request-failed'
+        ? 'Sem conexão com a internet. Tente novamente.'
+        : 'E-mail ou senha incorretos.';
+      Alert.alert('Erro', msg);
+    }
+    // Se sem erro, o onAuthStateChanged detecta o user e navega automaticamente
+  };
+
+  /**
+   * handleForgotPassword — envia o e-mail de recuperação de senha via Firebase Auth.
+   */
+  const handleForgotPassword = async () => {
+    if (!resetEmail.trim()) {
+      Alert.alert('Erro', 'Por favor, informe seu e-mail.');
+      return;
+    }
+
+    setResetLoading(true);
+    try {
+      await sendPasswordResetEmail(firebaseAuth, resetEmail.trim());
+      setShowForgotModal(false);
+      setResetEmail('');
+      Alert.alert(
+        'E-mail enviado!',
+        'Verifique sua caixa de entrada e siga as instruções para redefinir sua senha.'
+      );
+    } catch (error: any) {
+      Alert.alert('Erro', 'Não foi possível enviar o e-mail. Verifique o endereço informado.');
+    } finally {
+      setResetLoading(false);
     }
   };
 
@@ -110,6 +170,16 @@ export default function LoginScreen({ navigation }: Props) {
               </>
             )}
           </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.forgotButton}
+            onPress={() => {
+              setResetEmail(email);
+              setShowForgotModal(true);
+            }}
+          >
+            <Text style={styles.forgotText}>Esqueceu a senha?</Text>
+          </TouchableOpacity>
         </View>
 
         <TouchableOpacity
@@ -121,6 +191,56 @@ export default function LoginScreen({ navigation }: Props) {
         </TouchableOpacity>
       </View>
       </KeyboardAvoidingView>
+
+      {/* Modal de recuperação de senha */}
+      <Modal
+        visible={showForgotModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowForgotModal(false)}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.modalOverlay}
+        >
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Recuperar senha</Text>
+              <TouchableOpacity onPress={() => setShowForgotModal(false)}>
+                <Ionicons name="close" size={24} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.modalSubtitle}>
+              Informe seu e-mail e enviaremos um link para redefinir sua senha.
+            </Text>
+            <View style={styles.modalInputContainer}>
+              <Ionicons name="mail-outline" size={20} color={colors.primary} style={styles.inputIcon} />
+              <TextInput
+                style={styles.modalInput}
+                placeholder="Seu e-mail"
+                placeholderTextColor={colors.gray500}
+                value={resetEmail}
+                onChangeText={setResetEmail}
+                keyboardType="email-address"
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+            </View>
+            <TouchableOpacity
+              style={[styles.modalButton, resetLoading && styles.buttonDisabled]}
+              onPress={handleForgotPassword}
+              disabled={resetLoading}
+              activeOpacity={0.8}
+            >
+              {resetLoading ? (
+                <ActivityIndicator color="#fff" />
+              ) : (
+                <Text style={styles.modalButtonText}>Enviar link</Text>
+              )}
+            </TouchableOpacity>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -302,5 +422,73 @@ const styles = StyleSheet.create({
     color: colors.secondary,
     fontWeight: '600',
     fontSize: 14,
+  },
+  forgotButton: {
+    alignItems: 'center',
+    marginTop: 14,
+  },
+  forgotText: {
+    color: colors.primary,
+    fontSize: 14,
+    fontWeight: '500',
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'center',
+    padding: 24,
+  },
+  modalCard: {
+    backgroundColor: '#fff',
+    borderRadius: 24,
+    padding: 24,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.2,
+    shadowRadius: 20,
+    elevation: 10,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 8,
+  },
+  modalTitle: {
+    fontSize: 20,
+    fontWeight: '700',
+    color: colors.textPrimary,
+  },
+  modalSubtitle: {
+    fontSize: 14,
+    color: colors.textSecondary,
+    marginBottom: 20,
+    lineHeight: 20,
+  },
+  modalInputContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.gray200,
+    borderRadius: 12,
+    marginBottom: 16,
+    paddingHorizontal: 16,
+  },
+  modalInput: {
+    flex: 1,
+    paddingVertical: 14,
+    fontSize: 16,
+    color: colors.textPrimary,
+  },
+  modalButton: {
+    backgroundColor: colors.primary,
+    borderRadius: 12,
+    paddingVertical: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalButtonText: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: '600',
   },
 });

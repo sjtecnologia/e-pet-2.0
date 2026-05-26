@@ -1,3 +1,10 @@
+﻿/**
+ * PrivacyScreen — configurações de privacidade do usuário.
+ *
+ * Controla visibilidade de dados pessoais (e-mail, telefone, endereço),
+ * analíticos e personalização. As preferências são salvas no AsyncStorage.
+ * Também permite solicitar a exclusão de dados via e-mail.
+ */
 import React, { useState, useEffect } from 'react';
 import {
   View,
@@ -6,8 +13,9 @@ import {
   TouchableOpacity,
   Switch,
   ScrollView,
-  Alert,
+  Linking,
 } from 'react-native';
+import { Alert } from '../../lib/alert';
 import { Ionicons } from '@expo/vector-icons';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -17,22 +25,24 @@ type Props = {
   navigation: NativeStackNavigationProp<any>;
 };
 
+/** Chave no AsyncStorage onde as preferências de privacidade são persistidas */
 const PRIVACY_KEY = '@e_pet_privacy';
 
 export default function PrivacyScreen({ navigation }: Props) {
   const [settings, setSettings] = useState({
-    shareProfile: false,
-    showEmail: false,
-    showPhone: true,
-    showAddress: true,
-    analytics: true,
-    personalization: true,
+    shareProfile: false,     // permitir que outros usuários vejam o perfil
+    showEmail: false,        // exibir e-mail para outros
+    showPhone: true,         // exibir telefone para outros
+    showAddress: true,       // exibir endereço para outros
+    analytics: true,         // enviar dados de uso anônimos
+    personalization: true,   // personalização de conteúdo
   });
 
   useEffect(() => {
     loadSettings();
   }, []);
 
+  /** Carrega as preferências de privacidade salvas no AsyncStorage */
   const loadSettings = async () => {
     try {
       const saved = await AsyncStorage.getItem(PRIVACY_KEY);
@@ -44,6 +54,7 @@ export default function PrivacyScreen({ navigation }: Props) {
     }
   };
 
+  /** Persiste as novas preferências no AsyncStorage e atualiza o estado */
   const saveSettings = async (newSettings: typeof settings) => {
     try {
       await AsyncStorage.setItem(PRIVACY_KEY, JSON.stringify(newSettings));
@@ -53,26 +64,28 @@ export default function PrivacyScreen({ navigation }: Props) {
     }
   };
 
+  /** Alterna uma preferência de privacidade */
   const toggleSetting = (key: keyof typeof settings) => {
     const newSettings = { ...settings, [key]: !settings[key] };
     saveSettings(newSettings);
   };
 
+  /** Solicita exclusão permanente dos dados do usuário via e-mail de suporte */
   const handleDeleteData = () => {
     Alert.alert(
       'Excluir Meus Dados',
-      'Esta ação irá solicitar a exclusão de todos os seus dados. Você receberá um e-mail de confirmação. Deseja continuar?',
+      'Esta ação irá solicitar a exclusão permanente de todos os seus dados. Deseja continuar?',
       [
         { text: 'Cancelar', style: 'cancel' },
         {
           text: 'Solicitar Exclusão',
           style: 'destructive',
-          onPress: () => {
-            Alert.alert(
-              'Solicitação Enviada',
-              'Sua solicitação foi enviada. Você receberá um e-mail com mais instruções em até 48 horas.'
-            );
-          },
+          onPress: () =>
+            Linking.openURL(
+              'mailto:suporte@e-pet.com.br?subject=Solicita%C3%A7%C3%A3o%20de%20Exclus%C3%A3o%20de%20Dados&body=Ol%C3%A1%2C%20gostaria%20de%20solicitar%20a%20exclus%C3%A3o%20permanente%20da%20minha%20conta%20e%20de%20todos%20os%20meus%20dados%20no%20aplicativo%20e-Pet.'
+            ).catch(() =>
+              Alert.alert('Erro', 'Não foi possível abrir o aplicativo de e-mail.')
+            ),
         },
       ]
     );
@@ -81,17 +94,17 @@ export default function PrivacyScreen({ navigation }: Props) {
   const handleDownloadData = () => {
     Alert.alert(
       'Baixar Meus Dados',
-      'Você receberá um e-mail com um link para download de todos os seus dados em formato JSON.',
+      'Você será redirecionado para enviar um e-mail solicitando uma cópia dos seus dados.',
       [
         { text: 'Cancelar', style: 'cancel' },
         {
           text: 'Solicitar Download',
-          onPress: () => {
-            Alert.alert(
-              'Solicitação Enviada',
-              'Você receberá um e-mail com o link de download em até 24 horas.'
-            );
-          },
+          onPress: () =>
+            Linking.openURL(
+              'mailto:suporte@e-pet.com.br?subject=Solicita%C3%A7%C3%A3o%20de%20Download%20de%20Dados&body=Ol%C3%A1%2C%20gostaria%20de%20receber%20uma%20c%C3%B3pia%20de%20todos%20os%20meus%20dados%20cadastrados%20no%20aplicativo%20e-Pet.'
+            ).catch(() =>
+              Alert.alert('Erro', 'Não foi possível abrir o aplicativo de e-mail.')
+            ),
         },
       ]
     );

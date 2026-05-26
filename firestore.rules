@@ -1,0 +1,66 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ── Coleção 'pets' (e-Pet) ────────────────────────────────────────────────
+    // Somente o dono do pet pode criar, ler e editar.
+    // A busca pública por pet_id (SearchScreen) usa uma query sem filtro de user_id,
+    // então permitimos leitura autenticada para qualquer doc da coleção.
+    match /pets/{petId} {
+      allow read: if request.auth != null;
+      allow create: if request.auth != null
+                    && request.resource.data.user_id == request.auth.uid;
+      allow update, delete: if request.auth != null
+                            && resource.data.user_id == request.auth.uid;
+
+      // Subcoleção de vacinas — herdada do pet pai
+      match /vaccines/{vaccineId} {
+        allow read, write: if request.auth != null
+                           && get(/databases/$(database)/documents/pets/$(petId)).data.user_id == request.auth.uid;
+      }
+
+      // Subcoleção de prontuário médico
+      match /prontuario/{recordId} {
+        allow read, write: if request.auth != null
+                           && get(/databases/$(database)/documents/pets/$(petId)).data.user_id == request.auth.uid;
+      }
+
+      // Subcoleção de controle de peso
+      match /weights/{weightId} {
+        allow read, write: if request.auth != null
+                           && get(/databases/$(database)/documents/pets/$(petId)).data.user_id == request.auth.uid;
+      }
+    }
+
+    // ── Coleção 'pet' (4YouPet) ───────────────────────────────────────────────
+    // Somente o dono pode ler e escrever os próprios pets importados.
+    // A busca pública (SearchScreen) também acessa esta coleção por pet_id,
+    // então leitura é permitida para qualquer usuário autenticado.
+    match /pet/{petId} {
+      allow read: if request.auth != null;
+      allow create: if request.auth != null
+                    && request.resource.data.user_id == request.auth.uid;
+      allow update, delete: if request.auth != null
+                            && resource.data.user_id == request.auth.uid;
+    }
+
+    // ── Coleção 'products' (catálogo 4YouPet) ─────────────────────────────────
+    // Leitura pública para qualquer usuário autenticado (carrossel da tela Início).
+    // Escrita não é feita pelo e-Pet.
+    match /products/{productId} {
+      allow read: if request.auth != null;
+    }
+
+    // ── Coleção 'users' (perfis e endereços) ──────────────────────────────────
+    match /users/{userId} {
+      allow read, write: if request.auth != null
+                         && request.auth.uid == userId;
+
+      match /addresses/{addressId} {
+        allow read, write: if request.auth != null
+                           && request.auth.uid == userId;
+      }
+    }
+  }
+}

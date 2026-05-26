@@ -1,169 +1,294 @@
-import React, { useCallback, useState } from 'react';
+/**
+ * DashboardScreen — tela "Início" do app.
+ *
+ * Exibe:
+ *  - Contador total de pets do usuário
+ *  - Botão para adicionar novo pet
+ *  - Carrossel com até 10 produtos da coleção 'products' do 4YouPet
+ *  - Botão de acesso rápido à carteira do último pet acessado
+ */
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
   FlatList,
   TouchableOpacity,
   StyleSheet,
-  RefreshControl,
   Image,
-  Alert,
   SafeAreaView,
   Platform,
+  ScrollView,
+  ActivityIndicator,
+  Dimensions,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { supabase } from '../../lib/supabase';
+import { collection, query, where, getDocs, limit, doc, getDoc } from 'firebase/firestore';
+import { firestore, firebaseAuth, firestore4YouPet } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { Pet } from '../../types/database.types';
 import { colors } from '../../constants/colors';
+
+const SCREEN_WIDTH = Dimensions.get('window').width;
+export const lastPetKey = (uid: string) => `@epet_last_pet_${uid}`;
 
 type Props = {
   navigation: NativeStackNavigationProp<any>;
 };
 
 export default function DashboardScreen({ navigation }: Props) {
-  const [pets, setPets] = useState<Pet[]>([]);
-  const [refreshing, setRefreshing] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [totalPets, setTotalPets] = useState(0);
+  const [carouselItems, setCarouselItems] = useState<any[]>([]);
+  const [lastPet, setLastPet] = useState<Pet | null>(null);
+  const [loadingCarousel, setLoadingCarousel] = useState(true);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const carouselRef = useRef<FlatList>(null);
+  const autoScrollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const { user } = useAuth();
 
-  const fetchPets = async () => {
+  /** Conta o total de pets do usuário (e-Pet + 4YouPet sem duplicatas) */
+  const fetchTotalPets = async () => {
     if (!user) return;
+    try {
+      const firebaseUid = firebaseAuth.currentUser?.uid;
+      const ePetQuery = query(collection(firestore, 'pets'), where('user_id', '==', user.uid));
+      const ePetSnapshot = await getDocs(ePetQuery);
 
-    const { data, error } = await supabase
-      .from('pets')
-      .select('*')
-      .eq('user_id', user.id)
-      .order('created_at', { ascending: false });
-
-    if (error) {
-      Alert.alert('Erro', 'Não foi possível carregar os pets');
-      console.error(error);
-    } else {
-      setPets(data || []);
+      let fourYouCount = 0;
+      if (firebaseUid) {
+        const fourYouQuery = query(collection(firestore, 'pet'), where('user_id', '==', firebaseUid));
+        const fourYouSnapshot = await getDocs(fourYouQuery);
+        fourYouCount = fourYouSnapshot.docs.filter(d => {
+          const data = d.data();
+          // Exclui mirrors de pets e-Pet (com epet_id), mesmo que sejam órfãos
+          return !data.deleted && !data.epet_id;
+        }).length;
+      }
+      setTotalPets(ePetSnapshot.size + fourYouCount);
+    } catch (err) {
+      console.error('Erro ao contar pets:', err);
     }
-    setLoading(false);
   };
 
+  /** Busca até 10 produtos da coleção 'products' do 4YouPet para o carrossel */
+  const fetchCarousel = async () => {
+    try {
+      setLoadingCarousel(true);
+      const productsQuery = query(collection(firestore4YouPet, 'products'), limit(10));
+      const snapshot = await getDocs(productsQuery);
+      setCarouselItems(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+    } catch (err) {
+      console.error('Erro ao buscar produtos:', err);
+    } finally {
+      setLoadingCarousel(false);
+    }
+  };
+
+  /** Carrega o último pet acessado salvo no AsyncStorage e valida se ainda existe no Firestore */
+  const loadLastPet = async () => {
+    if (!user) return;
+    try {
+      const data = await AsyncStorage.getItem(lastPetKey(user.uid));
+      if (!data) { setLastPet(null); return; }
+      const cached: Pet = JSON.parse(data);
+      // Verifica se o pet ainda existe no Firestore antes de exibir
+      const petSnap = await getDoc(doc(firestore, 'pets', cached.id));
+      if (petSnap.exists()) {
+        setLastPet(cached);
+      } else {
+        await AsyncStorage.removeItem(lastPetKey(user.uid));
+        setLastPet(null);
+      }
+    } catch (err) {
+      console.error('Erro ao carregar último pet:', err);
+      setLastPet(null);
+    }
+  };
+
+  // Recarrega contador e último pet toda vez que a tela entra em foco
   useFocusEffect(
     useCallback(() => {
-      fetchPets();
+      fetchTotalPets();
+      loadLastPet();
     }, [user])
   );
 
-  const onRefresh = async () => {
-    setRefreshing(true);
-    await fetchPets();
-    setRefreshing(false);
-  };
+  // Busca o carrossel apenas na montagem do componente
+  useEffect(() => {
+    fetchCarousel();
+  }, []);
 
-  const getSpeciesIcon = (species: string): keyof typeof Ionicons.glyphMap => {
-    switch (species) {
-      case 'dog': return 'paw';
-      case 'cat': return 'paw';
-      case 'bird': return 'leaf';
-      default: return 'paw';
-    }
-  };
+  // Auto-scroll do carrossel a cada 3 segundos
+  useEffect(() => {
+    if (carouselItems.length === 0) return;
+    autoScrollRef.current = setInterval(() => {
+      setActiveIndex(prev => {
+        const next = (prev + 1) % carouselItems.length;
+        carouselRef.current?.scrollToIndex({ index: next, animated: true });
+        return next;
+      });
+    }, 3000);
+    return () => {
+      if (autoScrollRef.current) clearInterval(autoScrollRef.current);
+    };
+  }, [carouselItems.length]);
 
-  const getSpeciesColor = (species: string) => {
-    switch (species) {
-      case 'dog': return '#F59E0B';
-      case 'cat': return colors.primary;
-      case 'bird': return '#10B981';
-      default: return colors.primary;
-    }
-  };
+  const CAROUSEL_ITEM_WIDTH = SCREEN_WIDTH - 48;
 
-  const renderPetCard = ({ item }: { item: Pet }) => (
-    <TouchableOpacity
-      style={Platform.OS === 'ios' ? styles.cardIOS : styles.card}
-      onPress={() => navigation.navigate('PetCard', { pet: item })}
-      activeOpacity={0.7}
-    >
-      <View style={styles.cardContent}>
-        {item.photo_url ? (
-          <Image source={{ uri: item.photo_url }} style={styles.petPhoto} />
+  const renderCarouselItem = ({ item }: { item: any }) => {
+    const imageUrl = Array.isArray(item.images) ? item.images[0] : item.images;
+    return (
+      <View style={[styles.carouselItem, { width: CAROUSEL_ITEM_WIDTH }]}>
+        {imageUrl ? (
+          <Image source={{ uri: imageUrl }} style={styles.carouselImage} resizeMode="cover" />
         ) : (
-          <View style={[styles.petPhotoPlaceholder, { backgroundColor: getSpeciesColor(item.species) + '20' }]}>
-            <Ionicons name={getSpeciesIcon(item.species)} size={28} color={getSpeciesColor(item.species)} />
+          <View style={styles.carouselPlaceholder}>
+            <Ionicons name="image-outline" size={48} color={colors.gray400} />
           </View>
         )}
-        <View style={styles.petInfo}>
-          <Text style={styles.petName}>{item.name}</Text>
-          <View style={styles.petIdContainer}>
-            <Ionicons name="id-card-outline" size={14} color={colors.primary} />
-            <Text style={styles.petId}>{item.pet_id}</Text>
+        {item.name ? (
+          <View style={styles.carouselLabelContainer}>
+            <Text style={styles.carouselLabel} numberOfLines={1}>{item.name}</Text>
           </View>
-          <Text style={styles.petBreed}>{item.breed || 'Sem raça definida'}</Text>
-        </View>
-        <Ionicons name="chevron-forward" size={24} color={colors.gray400} />
+        ) : null}
       </View>
-    </TouchableOpacity>
-  );
+    );
+  };
 
-  const renderEmptyState = () => (
-    <View style={styles.emptyState}>
-      <View style={styles.emptyIconContainer}>
-        <Ionicons name="paw" size={64} color={colors.gray400} />
-      </View>
-      <Text style={styles.emptyTitle}>Nenhum pet cadastrado</Text>
-      <Text style={styles.emptyText}>
-        Toque no botão abaixo para adicionar seu primeiro pet
-      </Text>
-      <TouchableOpacity
-        style={styles.emptyButton}
-        onPress={() => navigation.navigate('NewPet')}
-      >
-        <Ionicons name="add" size={20} color="#fff" />
-        <Text style={styles.emptyButtonText}>Adicionar Pet</Text>
-      </TouchableOpacity>
-    </View>
-  );
-
+  // ─── Render principal ───────────────────────────────────────────────────────
   return (
     <SafeAreaView style={styles.safeArea}>
-      <View style={styles.container}>
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+      >
+        {/* Cabeçalho com logo */}
         <View style={Platform.OS === 'ios' ? styles.headerIOS : styles.header}>
-          <Image 
-            source={require('../../../logoepet/logo.png')} 
+          <Image
+            source={require('../../../logoepet/logo.png')}
             style={styles.logo}
             resizeMode="contain"
           />
         </View>
 
-      <View style={styles.statsContainer}>
-        <View style={styles.statCard}>
-          <Ionicons name="paw" size={24} color={colors.primary} />
-          <Text style={styles.statNumber}>{pets.length}</Text>
-          <Text style={styles.statLabel}>Pets</Text>
+        {/* Linha: contador de pets + botão adicionar */}
+        <View style={styles.statsRow}>
+          <View style={styles.statCard}>
+            <Ionicons name="paw" size={24} color={colors.primary} />
+            <View style={{ flex: 1, alignItems: 'center' }}>
+              <Text style={styles.statNumber}>{totalPets}</Text>
+              <Text style={styles.statLabel}>Pets</Text>
+            </View>
+          </View>
+          <TouchableOpacity
+            style={styles.addButton}
+            onPress={() => navigation.navigate('NewPet')}
+            activeOpacity={0.8}
+          >
+            <Ionicons name="add-circle-outline" size={24} color="#fff" />
+            <Text style={styles.addButtonText}>Adicionar Pet</Text>
+          </TouchableOpacity>
         </View>
-      </View>
 
-      <FlatList
-        data={pets}
-        renderItem={renderPetCard}
-        keyExtractor={(item) => item.id}
-        contentContainerStyle={pets.length === 0 ? styles.emptyContainer : styles.list}
-        ListEmptyComponent={!loading ? renderEmptyState : null}
-        showsVerticalScrollIndicator={false}
-        refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[colors.primary]} />
-        }
-      />
+        {/* Carrossel de produtos 4YouPet */}
+        <View style={styles.carouselSection}>
+          <Text style={styles.sectionTitle}>Anúncios</Text>
+          {loadingCarousel ? (
+            <ActivityIndicator color={colors.primary} style={styles.carouselLoader} />
+          ) : carouselItems.length > 0 ? (
+            <>
+              <FlatList
+                ref={carouselRef}
+                data={carouselItems}
+                renderItem={renderCarouselItem}
+                keyExtractor={item => item.id}
+                horizontal
+                pagingEnabled
+                showsHorizontalScrollIndicator={false}
+                snapToInterval={CAROUSEL_ITEM_WIDTH}
+                decelerationRate="fast"
+                contentContainerStyle={{ paddingHorizontal: 0 }}
+                onMomentumScrollEnd={e => {
+                  const idx = Math.round(
+                    e.nativeEvent.contentOffset.x / CAROUSEL_ITEM_WIDTH
+                  );
+                  setActiveIndex(idx);
+                  // Reinicia o auto-scroll após interação manual
+                  if (autoScrollRef.current) clearInterval(autoScrollRef.current);
+                  autoScrollRef.current = setInterval(() => {
+                    setActiveIndex(prev => {
+                      const next = (prev + 1) % carouselItems.length;
+                      carouselRef.current?.scrollToIndex({ index: next, animated: true });
+                      return next;
+                    });
+                  }, 3000);
+                }}
+                getItemLayout={(_, index) => ({
+                  length: CAROUSEL_ITEM_WIDTH,
+                  offset: CAROUSEL_ITEM_WIDTH * index,
+                  index,
+                })}
+              />
+              {/* Indicadores de página (dots) */}
+              <View style={styles.dotsRow}>
+                {carouselItems.map((_, i) => (
+                  <View
+                    key={i}
+                    style={[styles.dot, i === activeIndex && styles.dotActive]}
+                  />
+                ))}
+              </View>
+            </>
+          ) : (
+            <View style={styles.carouselEmpty}>
+              <Ionicons name="storefront-outline" size={40} color={colors.gray400} />
+              <Text style={styles.carouselEmptyText}>Nenhum produto disponível</Text>
+            </View>
+          )}
+        </View>
 
-      {pets.length > 0 && (
-        <TouchableOpacity
-          style={Platform.OS === 'ios' ? styles.fabIOS : styles.fab}
-          onPress={() => navigation.navigate('NewPet')}
-          activeOpacity={0.8}
-        >
-          <Ionicons name="add" size={28} color="#fff" />
-        </TouchableOpacity>
-      )}
-      </View>
+        {/* Acesso rápido: carteira do último pet acessado */}
+        <View style={styles.lastPetSection}>
+          <Text style={styles.sectionTitle}>Acesso rápido</Text>
+          {lastPet ? (
+            <TouchableOpacity
+              style={styles.lastPetCard}
+              onPress={() => navigation.navigate('PetCard', { pet: lastPet })}
+              activeOpacity={0.8}
+            >
+              {lastPet.photo_url ? (
+                <Image source={{ uri: lastPet.photo_url }} style={styles.lastPetPhoto} />
+              ) : (
+                <View style={styles.lastPetPhotoPlaceholder}>
+                  <Ionicons name="paw" size={26} color={colors.primary} />
+                </View>
+              )}
+              <View style={styles.lastPetInfo}>
+                <Text style={styles.lastPetLabel}>Carteira de</Text>
+                <Text style={styles.lastPetName}>{lastPet.name}</Text>
+              </View>
+              <Ionicons name="card-outline" size={26} color={colors.primary} />
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity
+              style={styles.emptyPetCard}
+              onPress={() => navigation.navigate('NewPet')}
+              activeOpacity={0.8}
+            >
+              <View style={styles.emptyPetIconWrap}>
+                <Ionicons name="paw-outline" size={28} color={colors.primary} />
+              </View>
+              <View style={styles.lastPetInfo}>
+                <Text style={styles.emptyPetTitle}>Nenhum pet cadastrado</Text>
+                <Text style={styles.emptyPetSubtitle}>Toque aqui para adicionar seu primeiro pet</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={20} color={colors.gray400} />
+            </TouchableOpacity>
+          )}
+        </View>
+      </ScrollView>
     </SafeAreaView>
   );
 }
@@ -173,12 +298,11 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: colors.primaryLight,
   },
-  container: {
-    flex: 1,
+  scrollContent: {
+    paddingBottom: 32,
     backgroundColor: colors.backgroundLight,
   },
   header: {
-    flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
     paddingHorizontal: 24,
@@ -189,7 +313,6 @@ const styles = StyleSheet.create({
     borderBottomRightRadius: 32,
   },
   headerIOS: {
-    flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
     paddingHorizontal: 24,
@@ -207,54 +330,12 @@ const styles = StyleSheet.create({
     width: 220,
     height: 80,
   },
-  headerSubtitle: {
-    fontSize: 14,
-    color: 'rgba(255,255,255,0.7)',
-    marginBottom: 4,
-  },
-  headerSubtitleIOS: {
-    fontSize: 15,
-    fontWeight: '500',
-    color: 'rgba(255,255,255,0.75)',
-    marginBottom: 4,
-    letterSpacing: -0.2,
-  },
-  headerTitle: {
-    fontSize: 28,
-    fontWeight: '700',
-    color: '#fff',
-  },
-  headerTitleIOS: {
-    fontSize: 34,
-    fontWeight: '800',
-    color: '#fff',
-    letterSpacing: 0.3,
-  },
-  addButton: {
-    width: 52,
-    height: 52,
-    borderRadius: 16,
-    backgroundColor: 'rgba(255,255,255,0.2)',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  addButtonIOS: {
-    width: 56,
-    height: 56,
-    borderRadius: 18,
-    backgroundColor: 'rgba(255,255,255,0.25)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.2,
-    shadowRadius: 8,
-  },
-  statsContainer: {
+  statsRow: {
     flexDirection: 'row',
     paddingHorizontal: 24,
     marginTop: -20,
-    marginBottom: 16,
+    marginBottom: 24,
+    gap: 12,
   },
   statCard: {
     flex: 1,
@@ -274,151 +355,175 @@ const styles = StyleSheet.create({
     fontSize: 24,
     fontWeight: '700',
     color: colors.textPrimary,
+    lineHeight: 28,
+    textAlign: 'center',
   },
   statLabel: {
-    fontSize: 14,
-    color: colors.gray600,
-  },
-  list: {
-    padding: 24,
-    paddingTop: 8,
-  },
-  card: {
-    backgroundColor: '#fff',
-    borderRadius: 20,
-    marginBottom: 16,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.06,
-    shadowRadius: 8,
-    elevation: 3,
-  },
-  cardIOS: {
-    backgroundColor: 'rgba(255,255,255,0.98)',
-    borderRadius: 24,
-    marginBottom: 18,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.12,
-    shadowRadius: 16,
-    borderWidth: 0.5,
-    borderColor: 'rgba(0,0,0,0.04)',
-  },
-  cardContent: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    padding: 16,
-  },
-  petPhoto: {
-    width: 64,
-    height: 64,
-    borderRadius: 16,
-  },
-  petPhotoPlaceholder: {
-    width: 64,
-    height: 64,
-    borderRadius: 16,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  petInfo: {
-    flex: 1,
-    marginLeft: 16,
-  },
-  petName: {
-    fontSize: 18,
-    fontWeight: '600',
-    color: colors.textPrimary,
-    marginBottom: 4,
-  },
-  petIdContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    marginBottom: 4,
-  },
-  petId: {
     fontSize: 13,
-    color: colors.primary,
-    fontWeight: '500',
-  },
-  petBreed: {
-    fontSize: 14,
-    color: colors.gray600,
-  },
-  emptyContainer: {
-    flex: 1,
-  },
-  emptyState: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 32,
-  },
-  emptyIconContainer: {
-    width: 120,
-    height: 120,
-    borderRadius: 60,
-    backgroundColor: colors.gray200,
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: 24,
-  },
-  emptyTitle: {
-    fontSize: 20,
-    fontWeight: '600',
-    color: colors.textPrimary,
-    marginBottom: 8,
-  },
-  emptyText: {
-    fontSize: 14,
     color: colors.gray600,
     textAlign: 'center',
-    marginBottom: 24,
   },
-  emptyButton: {
+  addButton: {
+    flex: 1,
     backgroundColor: colors.primary,
-    borderRadius: 12,
-    paddingVertical: 14,
-    paddingHorizontal: 24,
+    borderRadius: 16,
+    padding: 16,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-  },
-  emptyButtonText: {
-    color: '#fff',
-    fontSize: 16,
-    fontWeight: '600',
-  },
-  fab: {
-    position: 'absolute',
-    bottom: 25,
-    alignSelf: 'center',
-    width: 60,
-    height: 60,
-    borderRadius: 30,
-    backgroundColor: colors.primary,
     justifyContent: 'center',
-    alignItems: 'center',
-    shadowColor: '#000',
+    gap: 8,
+    shadowColor: colors.primary,
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.3,
     shadowRadius: 8,
-    elevation: 8,
+    elevation: 4,
   },
-  fabIOS: {
-    position: 'absolute',
-    bottom: 25,
-    alignSelf: 'center',
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    backgroundColor: colors.primary,
+  addButtonText: {
+    color: '#fff',
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  // ─── Carrossel ───────────────────────────────────────────────────────────────
+  carouselSection: {
+    paddingHorizontal: 24,
+    marginBottom: 24,
+  },
+  sectionTitle: {
+    fontSize: 17,
+    fontWeight: '700',
+    color: colors.textPrimary,
+    marginBottom: 12,
+  },
+  carouselLoader: {
+    marginVertical: 40,
+  },
+  carouselItem: {
+    borderRadius: 20,
+    overflow: 'hidden',
+    backgroundColor: colors.gray200,
+    height: 200,
+  },
+  carouselImage: {
+    width: '100%',
+    height: '100%',
+  },
+  carouselPlaceholder: {
+    flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
+  },
+  carouselLabelContainer: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+  carouselLabel: {
+    color: '#fff',
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  carouselEmpty: {
+    height: 200,
+    borderRadius: 20,
+    backgroundColor: colors.gray200,
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 10,
+  },
+  carouselEmptyText: {
+    fontSize: 14,
+    color: colors.gray500,
+  },
+  dotsRow: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    marginTop: 10,
+    gap: 6,
+  },
+  dot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+    backgroundColor: colors.gray300,
+  },
+  dotActive: {
+    width: 20,
+    backgroundColor: colors.primary,
+  },
+  // ─── Último pet ──────────────────────────────────────────────────────────────
+  lastPetSection: {
+    paddingHorizontal: 24,
+  },
+  lastPetCard: {
+    backgroundColor: '#fff',
+    borderRadius: 20,
+    padding: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
     shadowColor: '#000',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.35,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.08,
     shadowRadius: 12,
+    elevation: 4,
+  },
+  lastPetPhoto: {
+    width: 56,
+    height: 56,
+    borderRadius: 14,
+  },
+  lastPetPhotoPlaceholder: {
+    width: 56,
+    height: 56,
+    borderRadius: 14,
+    backgroundColor: colors.primaryLight,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  lastPetInfo: {
+    flex: 1,
+  },
+  lastPetLabel: {
+    fontSize: 12,
+    color: colors.gray500,
+    marginBottom: 2,
+  },
+  lastPetName: {
+    fontSize: 17,
+    fontWeight: '700',
+    color: colors.textPrimary,
+  },
+  emptyPetCard: {
+    backgroundColor: '#fff',
+    borderRadius: 20,
+    padding: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    borderWidth: 1.5,
+    borderColor: colors.primaryLight,
+    borderStyle: 'dashed',
+  },
+  emptyPetIconWrap: {
+    width: 56,
+    height: 56,
+    borderRadius: 14,
+    backgroundColor: colors.primaryLight,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  emptyPetTitle: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: colors.textPrimary,
+    marginBottom: 2,
+  },
+  emptyPetSubtitle: {
+    fontSize: 12,
+    color: colors.gray500,
   },
 });

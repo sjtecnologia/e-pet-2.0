@@ -1,3 +1,16 @@
+﻿/**
+ * RegisterScreen — tela de cadastro de novo usuário.
+ *
+ * Coleta: nome completo, telefone, e-mail, senha e confirmação de senha.
+ * Validações antes do envio:
+ *  - Todos os campos obrigatórios preenchidos
+ *  - Senhas coincidem
+ *  - Senha com no mínimo 6 caracteres
+ *
+ * Após o cadastro:
+ *  - Se o Supabase exigir confirmação de e-mail: exibe alerta e volta para o Login
+ *  - Se já criar sessão: o AuthProvider detecta e navega automaticamente
+ */
 import React, { useState } from 'react';
 import {
   View,
@@ -5,13 +18,13 @@ import {
   TextInput,
   TouchableOpacity,
   StyleSheet,
-  Alert,
   KeyboardAvoidingView,
   Platform,
   ActivityIndicator,
   ScrollView,
   Image,
 } from 'react-native';
+import { Alert } from '../../lib/alert';
 import { Ionicons } from '@expo/vector-icons';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useAuth } from '../../contexts/AuthContext';
@@ -27,14 +40,27 @@ export default function RegisterScreen({ navigation }: Props) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [showPassword, setShowPassword] = useState(false);
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [loading, setLoading] = useState(false);              // Indicador de carregamento durante o cadastro
+  const [showPassword, setShowPassword] = useState(false);    // Alterna visibilidade da senha
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false); // Alterna visibilidade da confirmação
   const { signUp } = useAuth();
 
+  /**
+   * handleRegister — valida os campos e chama signUp do AuthContext.
+   * O signUp também cria a conta no Firebase e o documento no Firestore.
+   */
+  /** Valida formato básico de e-mail */
+  const isValidEmail = (value: string) =>
+    /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(value.trim());
+
   const handleRegister = async () => {
-    if (!name || !phone || !email || !password || !confirmPassword) {
+    if (!name.trim() || !phone.trim() || !email.trim() || !password || !confirmPassword) {
       Alert.alert('Erro', 'Por favor, preencha todos os campos');
+      return;
+    }
+
+    if (!isValidEmail(email)) {
+      Alert.alert('Erro', 'Informe um endereço de e-mail válido.');
       return;
     }
 
@@ -43,20 +69,37 @@ export default function RegisterScreen({ navigation }: Props) {
       return;
     }
 
-    if (password.length < 6) {
-      Alert.alert('Erro', 'A senha deve ter pelo menos 6 caracteres');
+    if (password.length < 8) {
+      Alert.alert('Erro', 'A senha deve ter pelo menos 8 caracteres.');
+      return;
+    }
+
+    if (!/[A-Z]/.test(password)) {
+      Alert.alert('Erro', 'A senha deve conter pelo menos uma letra maiúscula.');
+      return;
+    }
+
+    if (!/[0-9]/.test(password)) {
+      Alert.alert('Erro', 'A senha deve conter pelo menos um número.');
       return;
     }
 
     setLoading(true);
-    const { error } = await signUp(email, password, name, phone);
+    const result = await signUp(email.trim().toLowerCase(), password, name.trim(), phone.trim());
     setLoading(false);
 
-    if (error) {
-      Alert.alert('Erro', error.message);
+    if (result.error) {
+      const code = (result.error as any).code;
+      const msg = code === 'auth/email-already-in-use'
+        ? 'Este e-mail já está em uso.'
+        : code === 'auth/invalid-email'
+        ? 'Endereço de e-mail inválido.'
+        : code === 'auth/network-request-failed'
+        ? 'Sem conexão com a internet. Tente novamente.'
+        : 'Não foi possível criar a conta. Tente novamente.';
+      Alert.alert('Erro', msg);
     }
-    // Não precisa navegar aqui - a Navigation vai detectar que o user
-    // não tem endereço e vai mostrar AddAddress automaticamente
+    // Se sem erro, o onAuthStateChanged detecta o user e navega automaticamente
   };
 
   return (

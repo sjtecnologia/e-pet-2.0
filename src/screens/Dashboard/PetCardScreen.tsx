@@ -1,4 +1,12 @@
-import React, { useRef, useState } from 'react';
+﻿/**
+ * PetCardScreen — exibe a carteira digital do pet e-Pet.
+ *
+ * Mostra foto, dados do pet e do tutor, QR Code e botões
+ * para compartilhar a carteira como imagem e copiar o ID do pet.
+ * O compartilhamento usa ViewShot para capturar a UI como PNG
+ * e expo-sharing para enviar via outros aplicativos.
+ */
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -6,21 +14,40 @@ import {
   ScrollView,
   TouchableOpacity,
   Image,
-  Alert,
   ActivityIndicator,
   Platform,
+  Dimensions,
 } from 'react-native';
+import { Alert } from '../../lib/alert';
+import { LineChart } from 'react-native-chart-kit';
 import { Ionicons } from '@expo/vector-icons';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { RouteProp } from '@react-navigation/native';
-import QRCode from 'react-native-qrcode-svg';
-import * as Clipboard from 'expo-clipboard';
-import ViewShot from 'react-native-view-shot';
-import * as FileSystem from 'expo-file-system/legacy';
-import * as Sharing from 'expo-sharing';
+import { RouteProp, useFocusEffect } from '@react-navigation/native';
+import QRCode from 'react-native-qrcode-svg';           // gerador de QR Code naívo
+import * as Clipboard from 'expo-clipboard';             // copia texto para a área de transferência
+import ViewShot from 'react-native-view-shot';           // captura uma View como imagem
+import * as FileSystem from 'expo-file-system/legacy';   // manipulação de arquivos no cache
+import * as Sharing from 'expo-sharing';                // compartilhamento nativo de arquivos
+import { collection, getDocs, query, orderBy } from 'firebase/firestore';
+import { firestore } from '../../lib/firebase';
 import { Pet } from '../../types/database.types';
 import { colors } from '../../constants/colors';
 import { DashboardStackParamList } from '../../types/navigation.types';
+import { lastPetKey } from './DashboardScreen';
+import { useAuth } from '../../contexts/AuthContext';
+
+const SCREEN_WIDTH = Dimensions.get('window').width;
+
+/** Converte DD/MM/AAAA → timestamp para ordenação cronológica */
+const parseDateBR = (dateStr: string): number => {
+  const parts = dateStr.split('/');
+  if (parts.length === 3) {
+    const [d, m, y] = parts;
+    return new Date(Number(y), Number(m) - 1, Number(d)).getTime();
+  }
+  return 0;
+};
 
 type Props = {
   navigation: NativeStackNavigationProp<DashboardStackParamList, 'PetCard'>;
@@ -28,17 +55,46 @@ type Props = {
 };
 
 export default function PetCardScreen({ navigation, route }: Props) {
-  const { pet } = route.params;
-  const qrRef = useRef<any>(null);
-  const cardRef = useRef<ViewShot>(null);
-  const [sharing, setSharing] = useState(false);
+  const { pet } = route.params;                    // dados do pet recebidos via navegação
+  const { user } = useAuth();
+  const qrRef = useRef<any>(null);                 // ref do componente QRCode (não usado diretamente)
+  const cardRef = useRef<ViewShot>(null);          // ref para a View que será capturada pelo ViewShot
+  const [sharing, setSharing] = useState(false);   // bloqueia o botão enquanto gera e compartilha a imagem
+  const [pesagens, setPesagens] = useState<{ peso: number; data: string }[]>([]);
 
+  // Salva este pet como o último acessado para o acesso rápido da tela Início
+  useEffect(() => {
+    if (user) AsyncStorage.setItem(lastPetKey(user.uid), JSON.stringify(pet)).catch(() => {});
+  }, [pet.id, user?.uid]);
+
+  // Busca os registros de peso sempre que a tela ganhar foco
+  useFocusEffect(useCallback(() => {
+    const fetchPesos = async () => {
+      try {
+        const q = query(
+          collection(firestore, 'pets', pet.id, 'weights'),
+          orderBy('created_at', 'asc'),
+        );
+        const snapshot = await getDocs(q);
+        setPesagens(snapshot.docs.map(d => {
+          const item = d.data();
+          return { peso: item.peso as number, data: item.data as string };
+        }));
+      } catch (_) {
+        // silently fail — gráfico simplesmente não aparece
+      }
+    };
+    fetchPesos();
+  }, [pet.id]));
+
+  /** Formata uma data ISO para exibição no padrão DD/MM/AAAA */
   const formatDate = (dateString: string | null) => {
     if (!dateString) return 'Não informado';
     const date = new Date(dateString);
     return date.toLocaleDateString('pt-BR');
   };
 
+  /** Calcula a idade do pet a partir da data de nascimento no formato AAAA-MM-DD */
   const calculateAge = (dateString: string | null): string => {
     if (!dateString) return '';
     
@@ -69,6 +125,7 @@ export default function PetCardScreen({ navigation, route }: Props) {
     }
   };
 
+  /** Retorna o rótulo legfível da espécie em português */
   const getSpeciesLabel = (species: string) => {
     switch (species) {
       case 'dog': return 'Cachorro';
@@ -78,6 +135,7 @@ export default function PetCardScreen({ navigation, route }: Props) {
     }
   };
 
+  /** Retorna o nome do ícone Ionicons para a espécie do pet */
   const getSpeciesIcon = (species: string): keyof typeof Ionicons.glyphMap => {
     switch (species) {
       case 'dog': return 'paw';
@@ -87,6 +145,15 @@ export default function PetCardScreen({ navigation, route }: Props) {
     }
   };
 
+  /**
+   * handleShare — captura a carteira como imagem PNG e abre o menu de compartilhamento.
+   *
+   * Fluxo:
+   * 1. Verifica se o compartilhamento está disponível no dispositivo.
+   * 2. Captura a View referenciada por cardRef usando ViewShot.
+   * 3. Move o arquivo para o cache do app com um nome único.
+   * 4. Chama expo-sharing para abrir o menu nativo de compartilhamento.
+   */
   const handleShare = async () => {
     try {
       setSharing(true);
@@ -139,11 +206,13 @@ export default function PetCardScreen({ navigation, route }: Props) {
     }
   };
 
+  /** Copia o ID do pet para a área de transferência e exibe confirmação */
   const copyPetId = async () => {
     await Clipboard.setStringAsync(pet.pet_id);
     Alert.alert('Copiado!', 'ID do pet copiado para a área de transferência.');
   };
 
+  // Dados codificados no QR Code: ID, nome, tutor e telefone
   const qrValue = JSON.stringify({
     id: pet.pet_id,
     name: pet.name,
@@ -191,10 +260,10 @@ export default function PetCardScreen({ navigation, route }: Props) {
                 )}
                 <Text style={styles.petName}>{pet.name}</Text>
                 
-                <View style={styles.petIdBadge}>
-                  <Ionicons name="id-card" size={16} color={colors.primary} />
+                <TouchableOpacity style={styles.petIdBadge} onPress={copyPetId} activeOpacity={0.7}>
+                  <Ionicons name="copy-outline" size={14} color={colors.primary} />
                   <Text style={styles.petIdText}>{pet.pet_id}</Text>
-                </View>
+                </TouchableOpacity>
               </View>
 
               {/* QR Code */}
@@ -342,10 +411,100 @@ export default function PetCardScreen({ navigation, route }: Props) {
           )}
         </TouchableOpacity>
 
-        <TouchableOpacity style={styles.copyIdButton} onPress={copyPetId}>
-          <Ionicons name="copy-outline" size={20} color={colors.primary} />
-          <Text style={styles.copyIdButtonText}>Copiar ID do Pet</Text>
-        </TouchableOpacity>
+        {/* Ações compactas: Vacinas, Prontuário, Pesos */}
+        <View style={styles.actionsCard}>
+          <TouchableOpacity
+            style={styles.actionRow}
+            onPress={() => navigation.navigate('Vaccines', { pet })}
+            activeOpacity={0.7}
+          >
+            <View style={styles.actionRowIcon}>
+              <Ionicons name="bandage-outline" size={20} color={colors.primary} />
+            </View>
+            <Text style={styles.actionRowLabel}>Vacinas</Text>
+            <Ionicons name="chevron-forward" size={16} color={colors.gray400} />
+          </TouchableOpacity>
+
+          <View style={styles.actionDivider} />
+
+          <TouchableOpacity
+            style={styles.actionRow}
+            onPress={() => navigation.navigate('Prontuario', { pet })}
+            activeOpacity={0.7}
+          >
+            <View style={styles.actionRowIcon}>
+              <Ionicons name="clipboard-outline" size={20} color={colors.primary} />
+            </View>
+            <Text style={styles.actionRowLabel}>Prontuário</Text>
+            <Ionicons name="chevron-forward" size={16} color={colors.gray400} />
+          </TouchableOpacity>
+
+          <View style={styles.actionDivider} />
+
+          <TouchableOpacity
+            style={styles.actionRow}
+            onPress={() => navigation.navigate('Pesos', { pet })}
+            activeOpacity={0.7}
+          >
+            <View style={styles.actionRowIcon}>
+              <Ionicons name="scale-outline" size={20} color={colors.primary} />
+            </View>
+            <Text style={styles.actionRowLabel}>Pesos</Text>
+            <Ionicons name="chevron-forward" size={16} color={colors.gray400} />
+          </TouchableOpacity>
+
+          {/* Gráfico de evolução de peso dentro do mesmo card */}
+          {pesagens.length > 0 && (() => {
+            // Ordena cronologicamente pelo campo `data` (DD/MM/AAAA), independente
+            // da ordem de inserção — resolve o bug de datas fora de sequência
+            const sorted = [...pesagens].sort((a, b) => parseDateBR(a.data) - parseDateBR(b.data));
+            const dados = sorted.slice(-6);
+            const valores = dados.map(p => p.peso);
+            const safeValores = valores.length === 1 ? [valores[0], valores[0]] : valores;
+            const safeLabels = dados.length === 1
+              ? [dados[0].data.slice(0, 5), '']
+              : dados.map(p => p.data.slice(0, 5));
+            const ultimoPeso = sorted[sorted.length - 1];
+            return (
+              <>
+                <View style={styles.actionDivider} />
+                <View style={styles.chartInCard}>
+                  <View style={styles.weightCardHeader}>
+                    <Text style={styles.weightCardTitle}>Evolução de Peso</Text>
+                    <Text style={styles.weightCardCurrent}>{ultimoPeso.peso.toFixed(1)} kg</Text>
+                  </View>
+                  <LineChart
+                    data={{ labels: safeLabels, datasets: [{ data: safeValores }] }}
+                    width={SCREEN_WIDTH - 40}
+                    height={170}
+                    yAxisSuffix=" kg"
+                    chartConfig={{
+                      backgroundColor: '#EFEFEF',
+                      backgroundGradientFrom: '#EFEFEF',
+                      backgroundGradientTo: '#EFEFEF',
+                      decimalPlaces: 1,
+                      color: () => colors.primary,
+                      labelColor: () => colors.gray600,
+                      propsForDots: {
+                        r: '6',
+                        strokeWidth: '2',
+                        stroke: colors.primaryDark,
+                        fill: colors.primary,
+                      },
+                      propsForBackgroundLines: { stroke: '#fff', strokeWidth: 1 },
+                    }}
+                    bezier={safeValores.length > 2}
+                    withInnerLines
+                    withOuterLines={false}
+                    withVerticalLines={false}
+                    fromZero={false}
+                    style={styles.weightChart}
+                  />
+                </View>
+              </>
+            );
+          })()}
+        </View>
 
         <View style={styles.bottomPadding} />
       </ScrollView>
@@ -590,6 +749,49 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '600',
   },
+  vaccinesButton: {
+    display: 'none',
+  },
+  vaccinesButtonText: {
+    display: 'none',
+  },
+  actionsCard: {
+    backgroundColor: '#fff',
+    borderRadius: 14,
+    marginTop: 12,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.07,
+    shadowRadius: 8,
+    elevation: 3,
+    overflow: 'hidden',
+  },
+  actionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    gap: 12,
+  },
+  actionRowIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: colors.tertiary,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  actionRowLabel: {
+    flex: 1,
+    fontSize: 15,
+    fontWeight: '500',
+    color: colors.textPrimary,
+  },
+  actionDivider: {
+    height: 1,
+    backgroundColor: colors.gray200,
+    marginLeft: 64,
+  },
   copyIdButton: {
     backgroundColor: colors.tertiary,
     borderRadius: 14,
@@ -607,5 +809,33 @@ const styles = StyleSheet.create({
   },
   bottomPadding: {
     height: 40,
+  },
+  weightCard: {
+    display: 'none', // não mais usado — gráfico está dentro de actionsCard
+  },
+  chartInCard: {
+    paddingHorizontal: 16,
+    paddingTop: 14,
+    paddingBottom: 8,
+  },
+  weightCardHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  weightCardTitle: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.gray700,
+  },
+  weightCardCurrent: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: colors.primary,
+  },
+  weightChart: {
+    borderRadius: 12,
+    marginLeft: -16,
   },
 });

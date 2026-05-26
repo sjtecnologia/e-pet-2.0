@@ -1,3 +1,9 @@
+﻿/**
+ * EditProfileScreen — permite ao usuário editar seu nome, telefone e foto de perfil.
+ *
+ * Pré-carrega os dados atuais do Firestore e faz setDoc com merge
+ * ao salvar. A foto é enviada para o bucket 'avatars' do Firebase Storage.
+ */
 import React, { useState, useEffect } from 'react';
 import {
   View,
@@ -6,17 +12,19 @@ import {
   TouchableOpacity,
   StyleSheet,
   ScrollView,
-  Alert,
   Image,
   KeyboardAvoidingView,
   Platform,
+  Modal,
 } from 'react-native';
+import { Alert } from '../../lib/alert';
 import { Ionicons } from '@expo/vector-icons';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as ImagePicker from 'expo-image-picker';
 import * as FileSystem from 'expo-file-system/legacy';
-import { decode } from 'base64-arraybuffer';
-import { supabase } from '../../lib/supabase';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { ref, uploadString, getDownloadURL } from 'firebase/storage';
+import { firestore, storage } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { colors } from '../../constants/colors';
 
@@ -27,6 +35,7 @@ type Props = {
 export default function EditProfileScreen({ navigation }: Props) {
   const { user } = useAuth();
   const [loading, setLoading] = useState(false);
+  const [showSuccessModal, setShowSuccessModal] = useState(false);
   const [photoUri, setPhotoUri] = useState<string | null>(null);
   const [formData, setFormData] = useState({
     name: '',
@@ -37,24 +46,26 @@ export default function EditProfileScreen({ navigation }: Props) {
     fetchProfile();
   }, []);
 
+  /** Carrega os dados atuais do perfil para pré-preencher o formulário */
   const fetchProfile = async () => {
     if (!user) return;
 
-    const { data, error } = await supabase
-      .from('profiles')
-      .select('*')
-      .eq('id', user.id)
-      .single();
-
-    if (data) {
-      setFormData({
-        name: (data as any).name || '',
-        phone: (data as any).phone || '',
-      });
-      setPhotoUri((data as any).avatar_url || null);
+    try {
+      const snap = await getDoc(doc(firestore, 'users', user.uid));
+      if (snap.exists()) {
+        const data = snap.data() as any;
+        setFormData({
+          name: data.name || '',
+          phone: data.celular || data.phone || '',
+        });
+        setPhotoUri(data.avatar_url || null);
+      }
+    } catch (err) {
+      console.error('Erro ao buscar perfil:', err);
     }
   };
 
+  /** Abre a galeria para selecionar uma nova foto de perfil */
   const pickImage = async () => {
     const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (status !== 'granted') {
@@ -74,29 +85,22 @@ export default function EditProfileScreen({ navigation }: Props) {
     }
   };
 
+  /**
+   * uploadAvatar — faz upload da foto de perfil para o Firebase Storage.
+   * Se a URI já for uma URL remota (http), retorna ela diretamente sem re-upload.
+   */
   const uploadAvatar = async (uri: string): Promise<string | null> => {
     try {
       if (uri.startsWith('http')) return uri;
 
-      const base64 = await FileSystem.readAsStringAsync(uri, {
-        encoding: 'base64',
-      });
-      
+      const base64 = await FileSystem.readAsStringAsync(uri, { encoding: 'base64' });
       const fileExt = uri.split('.').pop()?.toLowerCase() || 'jpg';
-      const fileName = `${user?.id}/avatar.${fileExt}`;
       const contentType = fileExt === 'png' ? 'image/png' : 'image/jpeg';
+      const fileName = `avatars/${user?.uid}/avatar.${fileExt}`;
 
-      const { error: uploadError } = await supabase.storage
-        .from('avatars')
-        .upload(fileName, decode(base64), { contentType, upsert: true });
-
-      if (uploadError) {
-        console.error('Upload error:', uploadError);
-        return null;
-      }
-
-      const { data } = supabase.storage.from('avatars').getPublicUrl(fileName);
-      return data.publicUrl + '?t=' + Date.now();
+      const storageRef = ref(storage, fileName);
+      await uploadString(storageRef, base64, 'base64', { contentType });
+      return await getDownloadURL(storageRef);
     } catch (error) {
       console.error('Avatar upload failed:', error);
       return null;
@@ -113,24 +117,18 @@ export default function EditProfileScreen({ navigation }: Props) {
         avatarUrl = await uploadAvatar(photoUri);
       }
 
-      const { error } = await supabase
-        .from('profiles')
-        .upsert({
-          id: user.id,
+      await setDoc(
+        doc(firestore, 'users', user.uid),
+        {
           name: formData.name,
-          phone: formData.phone,
+          celular: formData.phone,
           avatar_url: avatarUrl,
           updated_at: new Date().toISOString(),
-        } as any)
+        },
+        { merge: true }
+      );
 
-      if (error) {
-        console.error(error);
-        Alert.alert('Erro', 'Não foi possível salvar o perfil.');
-      } else {
-        Alert.alert('Sucesso', 'Perfil atualizado!', [
-          { text: 'OK', onPress: () => navigation.goBack() },
-        ]);
-      }
+      setShowSuccessModal(true);
     } catch (error) {
       console.error(error);
       Alert.alert('Erro', 'Ocorreu um erro ao salvar.');
@@ -220,6 +218,29 @@ export default function EditProfileScreen({ navigation }: Props) {
 
         <View style={styles.bottomPadding} />
       </ScrollView>
+
+      <Modal
+        visible={showSuccessModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => { setShowSuccessModal(false); navigation.goBack(); }}
+      >
+        <View style={styles.successOverlay}>
+          <View style={styles.successModalCard}>
+            <Ionicons name="checkmark-circle" size={64} color="#10B981" style={{ marginBottom: 12 }} />
+            <Text style={styles.successTitle}>Perfil atualizado!</Text>
+            <Text style={styles.successDescription}>
+              Suas informações foram salvas com sucesso.
+            </Text>
+            <TouchableOpacity
+              style={styles.successButton}
+              onPress={() => { setShowSuccessModal(false); navigation.goBack(); }}
+            >
+              <Text style={styles.successButtonText}>OK</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }
@@ -363,5 +384,51 @@ const styles = StyleSheet.create({
   },
   bottomPadding: {
     height: 40,
+  },
+  successOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.55)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 24,
+  },
+  successModalCard: {
+    width: '100%',
+    maxWidth: 360,
+    backgroundColor: '#fff',
+    borderRadius: 20,
+    paddingHorizontal: 24,
+    paddingVertical: 28,
+    alignItems: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.2,
+    shadowRadius: 16,
+    elevation: 10,
+  },
+  successTitle: {
+    fontSize: 22,
+    fontWeight: '700',
+    color: colors.textPrimary,
+    marginBottom: 8,
+  },
+  successDescription: {
+    fontSize: 15,
+    color: colors.gray700,
+    textAlign: 'center',
+    lineHeight: 22,
+    marginBottom: 20,
+  },
+  successButton: {
+    width: '100%',
+    backgroundColor: colors.primary,
+    borderRadius: 12,
+    paddingVertical: 14,
+    alignItems: 'center',
+  },
+  successButtonText: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#fff',
   },
 });

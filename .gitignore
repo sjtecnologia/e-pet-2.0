@@ -12,5 +12,9 @@ dist/
 *.orig.*
 web-build/
 
+# Credenciais de build — contém senhas do keystore Android
+credentials.json
+credentials/
+
 # Arquivos de build gerados
 generate-assets.js

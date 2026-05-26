@@ -1,3 +1,19 @@
+﻿/**
+ * AddAddressScreen — tela de onboarding de endereço, exibida após o cadastro.
+ *
+ * Permite ao usuário cadastrar seu primeiro endereço para facilitar o
+ * preenchimento automático ao cadastrar pets.
+ *
+ * Funcionalidades:
+ *  - Busca automática de endereço por CEP via ViaCEP API
+ *  - Salva o endereço na tabela 'addresses' do Supabase
+ *  - Botão "Pular" que salva um flag no AsyncStorage para não exibir novamente
+ *
+ * Props:
+ *  navigation — para navegar entre telas
+ *  onComplete — callback chamado ao salvar ou pular o endereço
+ *               (usado pelo Navigation para avançar ao app principal)
+ */
 import React, { useState } from 'react';
 import {
   View,
@@ -5,22 +21,25 @@ import {
   TextInput,
   TouchableOpacity,
   StyleSheet,
-  Alert,
   KeyboardAvoidingView,
   Platform,
   ActivityIndicator,
   ScrollView,
   Image,
+  Modal,
 } from 'react-native';
+import { Alert } from '../../lib/alert';
 import { Ionicons } from '@expo/vector-icons';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { supabase } from '../../lib/supabase';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { collection, addDoc } from 'firebase/firestore';
+import { firestore } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { colors } from '../../constants/colors';
 
 type Props = {
   navigation: NativeStackNavigationProp<any>;
-  onComplete?: () => void;
+  onComplete?: () => void; // Callback para avançar ao app após concluir ou pular
 };
 
 export default function AddAddressScreen({ navigation, onComplete }: Props) {
@@ -29,9 +48,14 @@ export default function AddAddressScreen({ navigation, onComplete }: Props) {
   const [street, setStreet] = useState('');
   const [number, setNumber] = useState('');
   const [complement, setComplement] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [loadingCep, setLoadingCep] = useState(false);
+  const [loading, setLoading] = useState(false);    // Indicador do botão Salvar
+  const [loadingCep, setLoadingCep] = useState(false); // Indicador do botão de busca de CEP
+  const [showSuccessModal, setShowSuccessModal] = useState(false);
 
+  /**
+   * searchCep — consulta o CEP na API ViaCEP e preenche o campo de rua automaticamente.
+   * Remove caracteres não numéricos do CEP antes de enviar a requisição.
+   */
   const searchCep = async () => {
     if (cep.replace(/\D/g, '').length !== 8) {
       Alert.alert('Erro', 'CEP inválido. Digite 8 dígitos.');
@@ -46,6 +70,7 @@ export default function AddAddressScreen({ navigation, onComplete }: Props) {
       if (data.erro) {
         Alert.alert('Erro', 'CEP não encontrado');
       } else {
+        // Preenche automaticamente o campo de rua com o logradouro retornado
         setStreet(data.logradouro || '');
       }
     } catch (error) {
@@ -55,6 +80,10 @@ export default function AddAddressScreen({ navigation, onComplete }: Props) {
     }
   };
 
+  /**
+   * handleSave — valida os campos obrigatórios e insere o endereço na tabela 'addresses'.
+   * O primeiro endereço é automaticamente marcado como padrão (is_default = true).
+   */
   const handleSave = async () => {
     if (!cep || !street || !number) {
       Alert.alert('Erro', 'Por favor, preencha CEP, endereço e número');
@@ -63,42 +92,29 @@ export default function AddAddressScreen({ navigation, onComplete }: Props) {
 
     setLoading(true);
     try {
-      // Criar endereço na tabela addresses (não mais no profile)
-      // @ts-ignore
-      const { error } = await supabase.from('addresses').insert({
-        user_id: user!.id,
+      const addressesRef = collection(firestore, 'users', user!.uid, 'addresses');
+      await addDoc(addressesRef, {
+        user_id: user!.uid,
         label: 'Principal',
         cep,
         street,
         number,
         complement: complement || null,
         is_default: true,
-      } as any);
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      });
 
-      if (error) {
-        console.error('Erro ao salvar endereço:', error);
-        Alert.alert('Erro', 'Não foi possível salvar o endereço');
-      } else {
-        Alert.alert('Sucesso!', 'Cadastro concluído com sucesso!', [
-          {
-            text: 'OK',
-            onPress: () => {
-              if (onComplete) {
-                onComplete();
-              }
-            },
-          },
-        ]);
-      }
+      setShowSuccessModal(true);
     } catch (error) {
-      console.error('Erro:', error);
-      Alert.alert('Erro', 'Ocorreu um erro ao salvar');
+      console.error('Erro ao salvar endereço:', error);
+      Alert.alert('Erro', 'Não foi possível salvar o endereço');
     } finally {
       setLoading(false);
     }
   };
 
-  const handleSkip = () => {
+  const handleSkip = async () => {
     Alert.alert(
       'Pular cadastro?',
       'Você pode adicionar seu endereço depois no perfil.',
@@ -106,7 +122,10 @@ export default function AddAddressScreen({ navigation, onComplete }: Props) {
         { text: 'Cancelar', style: 'cancel' },
         { 
           text: 'Pular', 
-          onPress: () => {
+          onPress: async () => {
+            if (user) {
+              await AsyncStorage.setItem(`address_onboarding_skipped_${user.uid}`, 'true');
+            }
             if (onComplete) {
               onComplete();
             }
@@ -217,6 +236,35 @@ export default function AddAddressScreen({ navigation, onComplete }: Props) {
           </TouchableOpacity>
         </View>
       </ScrollView>
+
+      <Modal
+        visible={showSuccessModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          setShowSuccessModal(false);
+          if (onComplete) onComplete();
+        }}
+      >
+        <View style={styles.successOverlay}>
+          <View style={styles.successModalCard}>
+            <Ionicons name="checkmark-circle" size={64} color="#10B981" style={{ marginBottom: 12 }} />
+            <Text style={styles.successTitle}>Cadastro concluído!</Text>
+            <Text style={styles.successDescription}>
+              Seu endereço foi salvo com sucesso. Vamos começar?
+            </Text>
+            <TouchableOpacity
+              style={styles.successButton}
+              onPress={() => {
+                setShowSuccessModal(false);
+                if (onComplete) onComplete();
+              }}
+            >
+              <Text style={styles.successButtonText}>Ir para o app</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }
@@ -330,5 +378,51 @@ const styles = StyleSheet.create({
     color: colors.gray600,
     fontSize: 14,
     textDecorationLine: 'underline',
+  },
+  successOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.55)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 24,
+  },
+  successModalCard: {
+    width: '100%',
+    maxWidth: 360,
+    backgroundColor: '#fff',
+    borderRadius: 20,
+    paddingHorizontal: 24,
+    paddingVertical: 28,
+    alignItems: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.2,
+    shadowRadius: 16,
+    elevation: 10,
+  },
+  successTitle: {
+    fontSize: 22,
+    fontWeight: '700',
+    color: colors.textPrimary,
+    marginBottom: 8,
+  },
+  successDescription: {
+    fontSize: 15,
+    color: colors.gray700,
+    textAlign: 'center',
+    lineHeight: 22,
+    marginBottom: 20,
+  },
+  successButton: {
+    width: '100%',
+    backgroundColor: colors.primary,
+    borderRadius: 12,
+    paddingVertical: 14,
+    alignItems: 'center',
+  },
+  successButtonText: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#fff',
   },
 });

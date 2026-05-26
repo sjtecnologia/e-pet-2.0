@@ -1,3 +1,10 @@
+﻿/**
+ * ProfileScreen — tela principal do perfil do usuário.
+ *
+ * Exibe avatar, nome, e-mail, contagem de pets cadastrados
+ * e um menu de navegação para as configurações da conta.
+ * Recarrega os dados sempre que a tela entra em foco.
+ */
 import React, { useState } from 'react';
 import {
   View,
@@ -5,25 +12,29 @@ import {
   StyleSheet,
   TouchableOpacity,
   Image,
-  Alert,
   ScrollView,
 } from 'react-native';
+import { Alert } from '../../lib/alert';
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
-import { supabase } from '../../lib/supabase';
+import { doc, getDoc, collection, query, where, getCountFromServer } from 'firebase/firestore';
+import { firestore } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { colors } from '../../constants/colors';
 
 export default function ProfileScreen() {
   const navigation = useNavigation<any>();
   const { user, signOut } = useAuth();
+
+  // Dados exibidos no cabeçalho do perfil
   const [profileData, setProfileData] = useState({
     name: '',
     email: user?.email || '',
     avatar_url: null as string | null,
   });
-  const [petsCount, setPetsCount] = useState(0);
+  const [petsCount, setPetsCount] = useState(0); // total de pets e-Pet do usuário
 
+  // Recarrega perfil e contagem toda vez que a tela ganha foco
   useFocusEffect(
     React.useCallback(() => {
       fetchProfile();
@@ -31,35 +42,39 @@ export default function ProfileScreen() {
     }, [])
   );
 
+  /** Busca nome e avatar do usuário no Firestore */
   const fetchProfile = async () => {
     if (!user) return;
 
-    const { data, error } = await supabase
-      .from('profiles')
-      .select('*')
-      .eq('id', user.id)
-      .single();
-
-    if (data) {
-      setProfileData({
-        name: (data as any).name || user.email?.split('@')[0] || '',
-        email: user.email || '',
-        avatar_url: (data as any).avatar_url,
-      });
+    try {
+      const snap = await getDoc(doc(firestore, 'users', user.uid));
+      if (snap.exists()) {
+        const data = snap.data() as any;
+        setProfileData({
+          name: data.name || user.email?.split('@')[0] || '',
+          email: user.email || '',
+          avatar_url: data.avatar_url || null,
+        });
+      }
+    } catch (err) {
+      console.error('Erro ao buscar perfil:', err);
     }
   };
 
+  /** Conta quantos pets e-Pet o usuário possui */
   const fetchPetsCount = async () => {
     if (!user) return;
 
-    const { count } = await supabase
-      .from('pets')
-      .select('*', { count: 'exact', head: true })
-      .eq('user_id', user.id);
-
-    setPetsCount(count || 0);
+    try {
+      const petsRef = collection(firestore, 'pets');
+      const snap = await getCountFromServer(query(petsRef, where('user_id', '==', user.uid)));
+      setPetsCount(snap.data().count);
+    } catch (err) {
+      console.error('Erro ao contar pets:', err);
+    }
   };
 
+  /** Exibe confirmação antes de encerrar a sessão */
   const handleSignOut = () => {
     Alert.alert('Sair', 'Tem certeza que deseja sair da sua conta?', [
       { text: 'Cancelar', style: 'cancel' },
@@ -167,6 +182,20 @@ export default function ProfileScreen() {
             <View style={styles.menuContent}>
               <Text style={styles.menuText}>Ajuda</Text>
               <Text style={styles.menuSubtext}>Suporte e FAQ</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={20} color={colors.gray400} />
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.menuItem}
+            onPress={() => navigation.navigate('Link4YouPet')}
+          >
+            <View style={[styles.menuIconContainer, { backgroundColor: '#fff3e0' }]}>
+              <Ionicons name="link" size={22} color="#ff6b35" />
+            </View>
+            <View style={styles.menuContent}>
+              <Text style={styles.menuText}>Vincular 4YouPet</Text>
+              <Text style={styles.menuSubtext}>Importar pets e vacinas do 4YouPet</Text>
             </View>
             <Ionicons name="chevron-forward" size={20} color={colors.gray400} />
           </TouchableOpacity>

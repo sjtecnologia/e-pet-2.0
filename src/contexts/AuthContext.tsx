@@ -1,10 +1,16 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
-import { Session, User } from '@supabase/supabase-js';
-import { supabase } from '../lib/supabase';
+﻿import React, { createContext, useContext, useEffect, useState } from 'react';
+import {
+  User as FirebaseUser,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  signOut as firebaseSignOut,
+  onAuthStateChanged,
+} from 'firebase/auth';
+import { doc, setDoc, getDoc } from 'firebase/firestore';
+import { firebaseAuth, firestore } from '../lib/firebase';
 
 type AuthContextType = {
-  user: User | null;
-  session: Session | null;
+  user: FirebaseUser | null;
   loading: boolean;
   signIn: (email: string, password: string) => Promise<{ error: Error | null }>;
   signUp: (email: string, password: string, name: string, phone: string) => Promise<{ error: Error | null }>;
@@ -14,72 +20,71 @@ type AuthContextType = {
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
-  const [session, setSession] = useState<Session | null>(null);
+  const [user, setUser] = useState<FirebaseUser | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    // Verificar sessão atual
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setSession(session);
-      setUser(session?.user ?? null);
+    const unsubscribe = onAuthStateChanged(firebaseAuth, (firebaseUser) => {
+      setUser(firebaseUser);
       setLoading(false);
     });
-
-    // Escutar mudanças de autenticação
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      async (_event, session) => {
-        setSession(session);
-        setUser(session?.user ?? null);
-        setLoading(false);
-      }
-    );
-
-    return () => subscription.unsubscribe();
+    return unsubscribe;
   }, []);
 
-  const signIn = async (email: string, password: string) => {
-    const { error } = await supabase.auth.signInWithPassword({
-      email,
-      password,
-    });
-    return { error };
+  const createFirestoreUserDoc = async (
+    uid: string,
+    name: string,
+    email: string,
+    phone?: string,
+  ) => {
+    try {
+      const userDocRef = doc(firestore, 'users', uid);
+      const existing = await getDoc(userDocRef);
+      if (!existing.exists()) {
+        await setDoc(userDocRef, {
+          name,
+          email,
+          celular: phone ?? null,
+          address: [],
+          checked: false,
+          hasCompletedFirstPurchase: false,
+        });
+      }
+    } catch (e: any) {
+      console.error('[Firestore] Falha ao criar documento do usuario:', e.message);
+    }
   };
 
-  const signUp = async (email: string, password: string, name: string, phone: string) => {
-    const { data, error } = await supabase.auth.signUp({
-      email,
-      password,
-    });
-
-    if (!error && data.user) {
-      // Criar registro na tabela profiles com nome e telefone
-      await supabase.from('profiles').upsert({
-        id: data.user.id,
-        name,
-        phone,
-        updated_at: new Date().toISOString(),
-      } as any);
+  const signIn = async (email: string, password: string) => {
+    try {
+      await signInWithEmailAndPassword(firebaseAuth, email, password);
+      return { error: null };
+    } catch (err: any) {
+      return { error: err };
     }
+  };
 
-    return { error };
+  const signUp = async (
+    email: string,
+    password: string,
+    name: string,
+    phone: string,
+  ) => {
+    try {
+      const credential = await createUserWithEmailAndPassword(firebaseAuth, email, password);
+      await createFirestoreUserDoc(credential.user.uid, name, email, phone);
+      return { error: null };
+    } catch (err: any) {
+      return { error: err };
+    }
   };
 
   const signOut = async () => {
-    await supabase.auth.signOut();
+    await firebaseSignOut(firebaseAuth);
   };
 
   return (
-    <AuthContext.Provider
-      value={{
-        user,
-        session,
-        loading,
-        signIn,
-        signUp,
-        signOut,
-      }}
-    >
+    <AuthContext.Provider value={{ user, loading, signIn, signUp, signOut }}>
       {children}
     </AuthContext.Provider>
   );

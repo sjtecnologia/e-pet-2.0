@@ -1,3 +1,10 @@
+﻿/**
+ * HelpScreen — tela de ajuda e perguntas frequentes (FAQ).
+ *
+ * Exibe perguntas agrupadas por categoria em um acordeão animado.
+ * Usa LayoutAnimation para animar a abertura/fechamento das respostas.
+ * Também provê link direto para o suporte via e-mail.
+ */
 import React, { useState } from 'react';
 import {
   View,
@@ -8,11 +15,14 @@ import {
   LayoutAnimation,
   Platform,
   UIManager,
+  Linking,
 } from 'react-native';
+import { Alert } from '../../lib/alert';
 import { Ionicons } from '@expo/vector-icons';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { colors } from '../../constants/colors';
 
+// Habilita animações de layout no Android (necessário para o acordeão do FAQ)
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
   UIManager.setLayoutAnimationEnabledExperimental(true);
 }
@@ -21,6 +31,7 @@ type Props = {
   navigation: NativeStackNavigationProp<any>;
 };
 
+/** Dados das perguntas frequentes, agrupados por categoria */
 const faqData = [
   {
     category: 'Geral',
@@ -171,7 +182,14 @@ export default function HelpScreen({ navigation }: Props) {
         {/* Contact Section */}
         <Text style={styles.sectionTitle}>Ainda precisa de ajuda?</Text>
         <View style={styles.contactCard}>
-          <TouchableOpacity style={styles.contactItem}>
+          <TouchableOpacity
+            style={styles.contactItem}
+            onPress={() =>
+              Linking.openURL('mailto:suporte@e-pet.com.br?subject=Suporte e-Pet').catch(() =>
+                Alert.alert('Erro', 'Não foi possível abrir o aplicativo de e-mail.')
+              )
+            }
+          >
             <View style={styles.contactIcon}>
               <Ionicons name="mail" size={22} color={colors.primary} />
             </View>
@@ -182,7 +200,16 @@ export default function HelpScreen({ navigation }: Props) {
             <Ionicons name="chevron-forward" size={20} color={colors.gray400} />
           </TouchableOpacity>
 
-          <TouchableOpacity style={styles.contactItem}>
+          <TouchableOpacity
+            style={styles.contactItem}
+            onPress={() =>
+              Linking.openURL(
+                'https://wa.me/5511999999999?text=Olá%2C%20preciso%20de%20ajuda%20com%20o%20e-Pet!'
+              ).catch(() =>
+                Alert.alert('Erro', 'Não foi possível abrir o WhatsApp.')
+              )
+            }
+          >
             <View style={styles.contactIcon}>
               <Ionicons name="logo-whatsapp" size={22} color="#25D366" />
             </View>
