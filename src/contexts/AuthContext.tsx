@@ -51,7 +51,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         });
       }
     } catch (e: any) {
-      console.error('[Firestore] Falha ao criar documento do usuario:', e.message);
+      console.error('[Firestore] Falha ao criar documento do usuario:', e.code, e.message);
+      throw e; // Propaga o erro para que signUp possa tratar
     }
   };
 
@@ -71,10 +72,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     phone: string,
   ) => {
     try {
+      console.log('[Auth] Iniciando cadastro para:', email);
       const credential = await createUserWithEmailAndPassword(firebaseAuth, email, password);
+      console.log('[Auth] Usuário criado com sucesso, UID:', credential.user.uid);
+      
       await createFirestoreUserDoc(credential.user.uid, name, email, phone);
+      console.log('[Auth] Documento Firestore criado com sucesso');
       return { error: null };
     } catch (err: any) {
+      console.error('[Auth] Erro durante cadastro:', err.code, err.message);
       return { error: err };
     }
   };

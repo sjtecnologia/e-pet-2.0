@@ -96,8 +96,13 @@ export default function RegisterScreen({ navigation }: Props) {
         ? 'Endereço de e-mail inválido.'
         : code === 'auth/network-request-failed'
         ? 'Sem conexão com a internet. Tente novamente.'
-        : 'Não foi possível criar a conta. Tente novamente.';
+        : code === 'auth/weak-password'
+        ? 'A senha é muito fraca. Use uma mais forte.'
+        : code?.includes('firestore') || code?.includes('PERMISSION_DENIED')
+        ? 'Erro ao salvar dados. Tente novamente.'
+        : `Erro: ${code || 'desconhecido'}. Tente novamente.`;
       Alert.alert('Erro', msg);
+      console.error('[RegisterScreen] Erro no cadastro:', code, (result.error as any).message);
     }
     // Se sem erro, o onAuthStateChanged detecta o user e navega automaticamente
   };
